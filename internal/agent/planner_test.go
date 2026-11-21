@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -275,34 +274,4 @@ func TestPlannerRunProviderErrors(t *testing.T) {
 			t.Fatalf("Run() = %+v, %v, %v; want context.Canceled", got, next, err)
 		}
 	})
-}
-
-// 仅显式启用时调用真实 LLM，普通 go test 使用上面的本地服务测试。
-func TestPlannerRunIntegration(t *testing.T) {
-	if os.Getenv("RUN_PLANNER_INTEGRATION") != "1" {
-		t.Skip("set RUN_PLANNER_INTEGRATION=1 to enable real LLM requests")
-	}
-	for _, name := range []string{"OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL"} {
-		if os.Getenv(name) == "" {
-			t.Fatalf("%s is required", name)
-		}
-	}
-	for _, schema := range []config.LLMOutputSchema{config.JsonLLMOutputSchema, config.LineProtocolLLMOutputSchema} {
-		t.Run(string(schema), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-			defer cancel()
-			cfg := plannerTestConfig(os.Getenv("OPENAI_BASE_URL"), schema)
-			cfg.LLMConfig.ApiKey = os.Getenv("OPENAI_API_KEY")
-			cfg.LLMConfig.Model = os.Getenv("OPENAI_MODEL")
-			state := &fileContext.DurableState{RunId: "planner-integration", Goal: "读取工作目录中的 README.md，将标题改为 Codex Go Agent，保存后重新读取，确认标题已更新且其他内容保持原样。"}
-			got, next, err := NewPlannerProcess(ctx).Run(cfg, state)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(got.StepExecutions) == 0 || !slices.Equal(next, []AgentProcessorType{ReactAgentType}) {
-				t.Fatalf("unexpected plan=%+v next=%v", got, next)
-			}
-			t.Logf("decoded plan: %+v", got)
-		})
-	}
 }

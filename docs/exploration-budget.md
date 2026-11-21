@@ -2,23 +2,7 @@
 
 探索预算限制执行实例在作出实施决策前的探索。它与总决策预算共同生效：延期只增加探索额度，不增加总决策预算。普通 ReAct、计划步骤和多代理执行使用该机制；观察器不启用。每个执行实例保存自己的策略和进度。
 
-```mermaid
-stateDiagram-v2
-    [*] --> exploring: 初始化
-    exploring --> analysis: 接受纯分析分类
-    analysis --> [*]: 正常回答
-    exploring --> decision: 额度耗尽，或决策待纠错
-    decision --> exploring: 批准延期
-    decision --> implement: 批准实施
-    decision --> unable: 无法继续
-    decision --> decision: 决策无效，仍可重试
-    decision --> [*]: 纠错次数耗尽
-    implement --> exploring: 确认目标文件变化
-    implement --> [*]: 窗口耗尽仍无目标修改，失败收尾
-    unable --> [*]: 返回原因和执行状态
-```
-
-图中的 `decision` 是运行时的门禁，并非持久化的 `Phase` 值；`analysis` 是任务类型，也不是阶段。实际阶段主要为 `exploring`、`implement` 和 `unable`。模型也可以在额度耗尽前主动提交分类或阶段决策。
+阶段图和跳转条件见 [Exploration Phase 跳转](exploration-phases.md)。
 
 ## 初始探索和分类
 
@@ -28,7 +12,7 @@ stateDiagram-v2
 
 ## 额度耗尽后的决策
 
-非分析任务达到额度时，运行时要求独立的探索决策，决策轮禁用工具。处于实施阶段且修改窗口还有剩余时暂缓该门禁。决策可以是：
+非分析任务达到额度时，运行时要求独立的探索决策。首次交接及待纠错时禁用工具，已确认修改且无需纠错时允许独立验证。处于实施阶段且修改窗口还有剩余时暂缓额度门禁。决策可以是：
 
 - **implement**：提供工作区相对路径的目标文件、预期修改、已有证据和下一步操作。获批后进入实施阶段。
 - **extend**：提供信息缺口、阻塞原因、调查计划和退出条件。只有延期次数未耗尽、剩余总决策预算足够时才获批；每次获批增加 `extension_turns`。普通情况下回到探索阶段；实施阶段申请延期时保留实施阶段。

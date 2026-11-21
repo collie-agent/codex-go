@@ -327,8 +327,15 @@ func saveRun(db *gorm.DB, run *AgentRun) error {
 	if result.Error != nil {
 		return fmt.Errorf("save run checkpoint: %w", result.Error)
 	}
-	if result.RowsAffected != 1 {
-		return fmt.Errorf("save run checkpoint: run does not exist")
+	if result.RowsAffected == 0 {
+		// MySQL 可以将同一毫秒内的相同 checkpoint 计为零行变更。
+		var existing int64
+		if err := db.Model(&AgentRun{}).Where("run_id = ?", run.RunID).Count(&existing).Error; err != nil {
+			return fmt.Errorf("find run checkpoint: %w", err)
+		}
+		if existing == 0 {
+			return fmt.Errorf("save run checkpoint: run does not exist")
+		}
 	}
 	return nil
 }

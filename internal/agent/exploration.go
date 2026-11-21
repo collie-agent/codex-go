@@ -44,10 +44,11 @@ func (e *explorationState) decisionContext(modelContext state.Contexter, schema 
 		// 待纠错或首次交接必须在独立的无工具轮次完成。
 		request.AllowTools = e.ModificationConfirmed && !e.Pending
 		if request.AllowTools {
-			request.TrailingContext += "\n已确认目标修改，探索额度已耗尽。请单独提交验证批次，例如 go build ./... 或 go test ./...。如果把搜索或读取源码与验证放在同一批，整批都不会执行。确需继续调查时，先依据已有证据单独提交 exploration.choice=extend，获批后再调用调查工具。验证完成后按正常协议收尾。"
+			request.TrailingContext += "\n已确认目标修改，探索额度已耗尽。请单独提交验证批次，例如 go build ./... 或 go test ./...。如果把搜索或读取源码与验证放在同一批，整批都不会执行。确需继续调查时，先依据已有证据单独提交 exploration.choice=extend，获批后再调用调查工具。验证完成后按正常协议收尾。以下示例仅供单独提交阶段决策时参考。"
 		} else {
-			request.TrailingContext += "\n" + explorationInstructions + "\n\n" + explorationFewShot(schema, multiAgent)
+			request.TrailingContext += "\n" + explorationInstructions
 		}
+		request.TrailingContext += "\n\n" + explorationFewShot(schema, multiAgent)
 		request.TrailingContext += fmt.Sprintf("\nExploration state: instance=%s task_type=%s phase=%s used=%d/%d decision_required=%t extensions=%d rejection=%q modification_left=%d handoff=%d", executionID, e.TaskType, e.Phase, e.Used, e.allowance(), required, e.Extensions, e.Rejection, e.ModificationLeft, len(e.Handoffs))
 	}
 	if e.Phase == phaseImplement {

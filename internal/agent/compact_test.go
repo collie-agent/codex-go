@@ -363,6 +363,8 @@ func TestReactReportsInvalidOriginalResultReadsAndContinues(t *testing.T) {
 	} {
 		t.Run(args, func(t *testing.T) {
 			durable := compactionHistory(1)
+			// 保持历史低于压缩阈值，使请求只覆盖回读错误处理。
+			durable.ToolExecutions[0].Result = "original evidence"
 			turn := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				turn++

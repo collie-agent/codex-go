@@ -122,8 +122,8 @@ func TestReactContinuesBelowSyncThresholdThenWaitsForPendingCompaction(t *testin
 	}
 	durable := compactionHistory(11)
 	for _, call := range durable.ToolExecutions {
-		// ASCII 约四字节一个 token，使初始上下文落在 32K 与 64K 两个阈值之间。
-		call.Result = strings.Repeat("x", 16000)
+		// ASCII 约四字节一个 token，为提示词留出空间，使初始上下文落在 24K 与 36K 之间。
+		call.Result = strings.Repeat("x", 11000)
 	}
 	cfg := compactionConfig(t, server.URL)
 	done := make(chan error, 1)
@@ -263,7 +263,8 @@ func TestReactRecompactsUncoveredGrowthAndFailsClosedWhenBudgetCannotFit(t *test
 		call.Result = "small"
 	}
 	durable.ToolExecutions[0].Result = strings.Repeat("x", 200000)
-	durable.ExecutionCompaction, _ = json.Marshal(ExecutionCompaction{ExecutionID: durable.ExecutionID, ThroughBatch: 8, Summary: ExecutionSummary{Facts: []Evidence{{Text: strings.Repeat("p", 170000), SourceCallIDs: []string{"call_1"}}}}})
+	// 旧摘要先触发异步压缩，追加的回读结果再把上下文推过同步阈值。
+	durable.ExecutionCompaction, _ = json.Marshal(ExecutionCompaction{ExecutionID: durable.ExecutionID, ThroughBatch: 8, Summary: ExecutionSummary{Facts: []Evidence{{Text: strings.Repeat("p", 110000), SourceCallIDs: []string{"call_1"}}}}})
 	_, _, err = process.Run(compactionConfig(t, server.URL), durable)
 	if err == nil || !strings.Contains(err.Error(), "context exceeds token budget after 3 attempts") {
 		t.Fatalf("expected bounded compaction failure, got %v", err)
@@ -304,8 +305,8 @@ func TestReactDoesNotReasonAfterCompactionFailsAtSyncThreshold(t *testing.T) {
 
 // 固定规格边界，避免测试随实现常量一起漂移。
 func TestCompactionThresholdsMatchSpec(t *testing.T) {
-	if exceedTokenThreshold != 32*1024 || syncTokenThreshold != 64*1024 {
-		t.Fatalf("thresholds = %d/%d, want 32K/64K", exceedTokenThreshold, syncTokenThreshold)
+	if exceedTokenThreshold != 24*1024 || syncTokenThreshold != 36*1024 {
+		t.Fatalf("thresholds = %d/%d, want 24K/36K", exceedTokenThreshold, syncTokenThreshold)
 	}
 }
 

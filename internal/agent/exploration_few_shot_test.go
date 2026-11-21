@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/collie-agent/codex-go/internal/config"
+	state "github.com/collie-agent/codex-go/internal/context"
 	"github.com/collie-agent/codex-go/internal/provider"
 )
 
@@ -64,6 +65,22 @@ func TestExplorationFewShotProtocols(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestConfirmedModificationIncludesDecisionExamples(t *testing.T) {
+	e := explorationState{
+		Phase: phaseExploring, TaskType: "modification", ModificationConfirmed: true,
+		Policy: config.ExplorationBudget{InitialTurns: 1}, Used: 1,
+	}
+	ctx := state.NewReactContext(&state.DurableState{})
+	for _, schema := range []config.LLMOutputSchema{config.JsonLLMOutputSchema, config.LineProtocolLLMOutputSchema} {
+		for _, multiAgent := range []bool{false, true} {
+			request := e.decisionContext(ctx, schema, "test", multiAgent).ModelRequest()
+			if !request.AllowTools || !strings.Contains(request.TrailingContext, explorationFewShot(schema, multiAgent)) {
+				t.Errorf("%s multi=%t: verification request must allow tools and include decision examples", schema, multiAgent)
+			}
 		}
 	}
 }

@@ -19,7 +19,7 @@ import (
 const (
 	maxCompactionEvidenceErrors = 3
 	exceedTokenThreshold        = 24 * 1024
-	syncTokenThreshold          = 48 * 1024
+	syncTokenThreshold          = 36 * 1024
 )
 
 type ExecutionCompaction struct {
