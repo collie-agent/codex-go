@@ -8,13 +8,14 @@
 
 ## 启动
 
-先按 [Redis List 任务消费](redis-consumer.md) 配置 Redis、MySQL 和数据库迁移，并启动消费者。消费者的 Redis 配置应与服务端连接到同一个 Redis 数据库，且需要配置 Redis 输出，才能收到事件。
+先按 [Redis List 任务消费](redis-consumer.md) 配置 Redis、迁移运行数据库，并启动消费者。消费者的 Redis 配置应与服务端连接到同一个 Redis 数据库，且需要配置 Redis 输出，才能收到事件。
 
 ```sh
-export CODEX_MYSQL_URL='mysql://user:password@127.0.0.1:3306/codex-go'
-go run ./cmd/migrate
-go run ./cmd/codex-server --redis-url redis://127.0.0.1:6379/0
+go run ./cmd/migrate --config examples/react-agent.yaml
+go run ./cmd/codex-server --config examples/react-agent.yaml --redis-url redis://127.0.0.1:6379/0
 ```
+
+`--config` 只读取持久化设置。使用 SQLite 时，服务端和消费者必须指向同一台机器上的同一个库文件；使用 MySQL 时，两边需连接同一数据库。省略 `--config` 时服务端从 `CODEX_MYSQL_URL` 连接 MySQL。配置示例见[运行数据库](../README.md#运行数据库)。
 
 `--addr` 默认为 `:8080`，`--redis-url` 默认为 `redis://localhost:6379/0`。以下示例以 `http://localhost:8080` 为服务地址。
 
@@ -125,7 +126,7 @@ data: {"id":"1793261930926-0","type":"task_completed","delta":"{}"}
 
 主动中断并保存中断状态后，消费者发送 `task_interrupted` 事件，`delta` 同样为 `"{}"`；保存失败不会发送该事件。连接不会因任务结束自动关闭，客户端收到 `task_completed` 或 `task_interrupted` 后应主动关闭连接。`text` 和 `usage` 可能在一次任务中出现多次，不能单独作为任务结束信号。业务失败也发送 `task_completed`，该事件表示任务结束而不表示业务成功；执行故障目前没有专用失败事件；进程异常退出或终态事件写入 Redis 失败时，客户端也可能收不到通知。当前接口不提供任务状态查询；运行开始后可通过下文的中断接口请求停止。未知任务 ID 也会建立连接并等待事件，不能通过 HTTP 200 判断任务是否存在或成功。客户端应根据自身需求关闭连接或设置超时。
 
-SSE 接口只从 Redis Stream 读取并推送事件，不写入 MySQL。Redis 读取失败会结束连接；由于响应头已经发送，客户端通常只能观察到连接断开。续传仍从 Redis 读取，并受 Redis Stream 保留时间限制。
+SSE 接口只从 Redis Stream 读取并推送事件。Redis 读取失败会结束连接；由于响应头已经发送，客户端通常只能观察到连接断开。续传仍从 Redis 读取，并受 Redis Stream 保留时间限制。
 
 客户端按 SSE 数据中的 `type` 区分可见内容，`delta` 是 JSON 字符串，解析后读取 `text`：
 

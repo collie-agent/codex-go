@@ -169,7 +169,7 @@ func TestStderrOutputerUsage(t *testing.T) {
 	if err := output.Emit(context.Background(), provider.OutputEvent{TaskID: "task-1", Kind: provider.OutputUsage, Data: json.RawMessage(`{"model":"gpt-test","status":"completed","input_tokens":"0"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	if want := "task task-1: LLM usage model=gpt-test status=completed input_tokens=0 output_tokens=unknown cached_input_tokens=unknown uncached_input_tokens=unknown\n"; withoutLogTime(t, buf.String()) != want {
+	if want := "task task-1: LLM usage model=gpt-test status=completed input_tokens=0 output_tokens=unknown reasoning_tokens=unknown cached_input_tokens=unknown uncached_input_tokens=unknown\n"; withoutLogTime(t, buf.String()) != want {
 		t.Fatalf("output = %q, want %q", buf.String(), want)
 	}
 }

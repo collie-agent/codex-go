@@ -39,17 +39,17 @@ func Resume(ctx context.Context, opts Options) ([]agent.ReactResult, error) {
 	if opts.Timeout <= 0 {
 		return nil, fmt.Errorf("--timeout must be positive")
 	}
-	db, err := database.OpenFromEnv(ctx)
+	db, err := database.OpenConfigured(ctx, loaded.Global.Persistence)
 	if err != nil {
 		return nil, err
 	}
 	defer database.Close(db)
-	store := database.NewRunStore(db)
-	lock, err := store.AcquireRunLock(ctx, opts.RunID)
+	var writer RunWriter = database.NewRunStore(db)
+	lock, err := writer.AcquireRunLock(ctx, opts.RunID)
 	if err != nil {
 		return nil, err
 	}
-	defer lock.Release(ctx)
+	defer writer.Release(ctx, lock)
 	ctx = lock.Context()
 	lockedStore := lock.Store()
 	run, err := lockedStore.Get(ctx, opts.RunID)

@@ -31,7 +31,7 @@ func TestMySQLDisconnectReleasesRunLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	var connectionID uint64
-	if err := lock.conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&connectionID); err != nil {
+	if err := lock.Store().db.WithContext(ctx).Raw("SELECT CONNECTION_ID()").Scan(&connectionID).Error; err != nil {
 		t.Fatal(err)
 	}
 	// KILL releases connection-scoped GET_LOCK exactly as a process crash does.

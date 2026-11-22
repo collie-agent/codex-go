@@ -519,7 +519,7 @@ func (c *baseResponsesApiClient[T]) RunWithToolMessages(ctx context.Context, tas
 }
 
 func (c *baseResponsesApiClient[T]) logResponseUsage(ctx context.Context, taskID, model string, response *responses.Response) {
-	input, output, cached, uncached := "unknown", "unknown", "unknown", "unknown"
+	input, output, reasoning, cached, uncached := "unknown", "unknown", "unknown", "unknown", "unknown"
 	u := response.Usage
 	// SDK 数值零值不能区分缺失/null 与显式 0，必须检查字段元数据。
 	if u.JSON.InputTokens.Valid() {
@@ -527,6 +527,10 @@ func (c *baseResponsesApiClient[T]) logResponseUsage(ctx context.Context, taskID
 	}
 	if u.JSON.OutputTokens.Valid() {
 		output = strconv.FormatInt(u.OutputTokens, 10)
+	}
+	// 推理 token 属于 output_tokens 的子集，单独记录以便观察推理开销。
+	if u.OutputTokensDetails.JSON.ReasoningTokens.Valid() {
+		reasoning = strconv.FormatInt(u.OutputTokensDetails.ReasoningTokens, 10)
 	}
 	if u.InputTokensDetails.JSON.CachedTokens.Valid() {
 		cached = strconv.FormatInt(u.InputTokensDetails.CachedTokens, 10)
@@ -538,7 +542,7 @@ func (c *baseResponsesApiClient[T]) logResponseUsage(ctx context.Context, taskID
 	// 不受日志级别过滤，保留每次 HTTP 尝试的计数和未知值语义。
 	c.emitOutput(ctx, taskID, OutputUsage, UsageOutput{
 		Model: model, ResponseID: response.ID, Status: string(response.Status),
-		InputTokens: input, OutputTokens: output, CachedInputTokens: cached, UncachedInputTokens: uncached,
+		InputTokens: input, OutputTokens: output, ReasoningTokens: reasoning, CachedInputTokens: cached, UncachedInputTokens: uncached,
 	})
 }
 

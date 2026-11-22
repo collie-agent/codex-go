@@ -4,6 +4,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -11,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/collie-agent/codex-go/internal/config"
 	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/ncruces/go-sqlite3"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -22,6 +25,18 @@ const MySQLURLEnv = "CODEX_MYSQL_URL"
 // BaseModel provides an ID, timestamps and GORM soft deletion for future models.
 type BaseModel struct {
 	gorm.Model
+}
+
+// OpenConfigured selects the same backend for migrations, execution and HTTP queries.
+func OpenConfigured(ctx context.Context, persistence config.PersistenceConfig) (*gorm.DB, error) {
+	switch persistence.Driver {
+	case "", config.PersistenceMySQL:
+		return OpenFromEnv(ctx)
+	case config.PersistenceSQLite:
+		return OpenSQLite(ctx, persistence.Path)
+	default:
+		return nil, fmt.Errorf("unknown persistence.driver %q", persistence.Driver)
+	}
 }
 
 // OpenFromEnv opens the database configured by CODEX_MYSQL_URL.
@@ -116,4 +131,15 @@ func parseURL(rawURL string) (*mysqldriver.Config, error) {
 	// GORM 的时间戳字段依赖驱动将 DATETIME 转换为 time.Time。
 	cfg.ParseTime = true
 	return cfg, nil
+}
+
+// Missing tables indicate an uninitialized schema. Preserve all other errors,
+// including an unknown run ID and transient lock contention.
+func migrationHint(err error) error {
+	var mysqlErr *mysqldriver.MySQLError
+	if (errors.As(err, &mysqlErr) && mysqlErr.Number == 1146) ||
+		(errors.Is(err, sqlite3.ERROR) && strings.Contains(err.Error(), "no such table:")) {
+		return fmt.Errorf("run the migration command first (codex-migrate with the same --config): %w", err)
+	}
+	return err
 }

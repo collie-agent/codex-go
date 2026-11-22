@@ -4,15 +4,16 @@
 
 配置直接复用 `examples/` 中的 agent YAML，顶层 `redis` 必填，连接参数与 [Redis 输出](redis-output.md) 相同。新任务使用队列消息指定的工作目录，恢复任务使用原工作目录，工具超时默认为 5 分钟，执行模式默认采用 YAML 的 `name`。
 
+在示例 YAML 中填入模型名，并按[运行数据库](../README.md#运行数据库)选择 SQLite 或 MySQL。SQLite 使用本地文件；MySQL 需先设置 `CODEX_MYSQL_URL`。
+
 ```sh
 make codex-consumer
 export OPENAI_API_KEY='your-key'
-export CODEX_MYSQL_URL='mysql://user:password@127.0.0.1:3306/codex-go'
-go run ./cmd/migrate
+go run ./cmd/migrate --config examples/react-agent.yaml
 ./bin/codex-consumer --config examples/react-agent.yaml
 ```
 
-先替换示例配置中的模型名；Redis 和 MySQL 需要可连接且数据库已完成迁移。使用 `--concurrency` 设置单实例同时运行的最大任务数（默认为 1，例如 `--concurrency 4`）。并发任务使用相同工作目录时，需确保任务之间不会互相干扰。可用 `--mode` 覆盖执行模式，`--mcp-command` 指定独立 MCP 服务，`--runtime-dir` 可重复指定工具运行时目录。
+启动前确保 Redis 可连接，运行数据库已完成迁移。使用 `--concurrency` 设置单实例同时运行的最大任务数（默认为 1，例如 `--concurrency 4`）。并发任务使用相同工作目录时，需确保任务之间不会互相干扰。可用 `--mode` 覆盖执行模式，`--mcp-command` 指定独立 MCP 服务，`--runtime-dir` 可重复指定工具运行时目录。
 
 ## 命令执行配置
 

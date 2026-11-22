@@ -92,10 +92,10 @@ func TestResponsesUsageEveryHTTPAttempt(t *testing.T) {
 					if scenario == "malformed" {
 						status = "unknown"
 					}
-					if !strings.Contains(line, "status="+status+" input_tokens=unknown output_tokens=unknown cached_input_tokens=unknown uncached_input_tokens=unknown") {
+					if !strings.Contains(line, "status="+status+" input_tokens=unknown output_tokens=unknown reasoning_tokens=unknown cached_input_tokens=unknown uncached_input_tokens=unknown") {
 						t.Fatalf("unexpected log %q", line)
 					}
-				} else if !strings.Contains(line, fmt.Sprintf("response_id=resp_%d status=completed input_tokens=%d output_tokens=5 cached_input_tokens=2 uncached_input_tokens=%d", i+1, (i+1)*10, (i+1)*10-2)) {
+				} else if !strings.Contains(line, fmt.Sprintf("response_id=resp_%d status=completed input_tokens=%d output_tokens=5 reasoning_tokens=unknown cached_input_tokens=2 uncached_input_tokens=%d", i+1, (i+1)*10, (i+1)*10-2)) {
 					t.Fatalf("unexpected log %q", line)
 				}
 			}
@@ -163,7 +163,7 @@ func TestResponsesUsageTransportFailures(t *testing.T) {
 			if attempts != 1 || strings.Count(logs.String(), "LLM usage") != 1 {
 				t.Fatalf("attempts=%d logs=%q", attempts, logs.String())
 			}
-			if !strings.Contains(logs.String(), "status="+status+" input_tokens=unknown output_tokens=unknown cached_input_tokens=unknown uncached_input_tokens=unknown") {
+			if !strings.Contains(logs.String(), "status="+status+" input_tokens=unknown output_tokens=unknown reasoning_tokens=unknown cached_input_tokens=unknown uncached_input_tokens=unknown") {
 				t.Fatalf("logs=%q", logs.String())
 			}
 			if strings.Contains(logs.String(), "secret") {

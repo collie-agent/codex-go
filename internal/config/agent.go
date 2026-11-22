@@ -132,6 +132,10 @@ func LoadAgentConfig(path string) (*AgentConfig, error) {
 	if err := strict.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("parse config %q: %w", path, err)
 	}
+	persistence, err := raw.Persistence.resolve(path)
+	if err != nil {
+		return nil, err
+	}
 	if err := ValidateExecCaches(raw.ExecCaches, raw.ExecEnv); err != nil {
 		return nil, err
 	}
@@ -213,7 +217,7 @@ func LoadAgentConfig(path string) (*AgentConfig, error) {
 	}
 	out := cloneAgentConfig(resolved[entry])
 	out.Name = raw.Name
-	out.Global = &GlobalConfig{ExecGoProxy: raw.ExecGoProxy, ExecCaches: raw.ExecCaches, ExecNetwork: raw.ExecNetwork, ExecEnv: raw.ExecEnv, Redis: redisConfig, DiscoverHostCommands: raw.DiscoverHostCommands, ExecCommands: raw.ExecCommands, RuntimeDirs: raw.RuntimeDirs, Observe: raw.Observe}
+	out.Global = &GlobalConfig{ExecGoProxy: raw.ExecGoProxy, ExecCaches: raw.ExecCaches, ExecNetwork: raw.ExecNetwork, ExecEnv: raw.ExecEnv, Redis: redisConfig, DiscoverHostCommands: raw.DiscoverHostCommands, ExecCommands: raw.ExecCommands, RuntimeDirs: raw.RuntimeDirs, Observe: raw.Observe, Persistence: persistence}
 	out.configs = resolved
 	out.MultiAgent = raw.MultiAgent
 	for name := range raw.Agents {
@@ -340,6 +344,7 @@ func rejectNull(node *yaml.Node) error {
 }
 
 type yamlAgentConfig struct {
+	Persistence          PersistenceConfig             `yaml:"persistence"`
 	Observe              bool                          `yaml:"observe"`
 	ExecGoProxy          string                        `yaml:"exec_go_proxy"`
 	ExecCaches           []ExecCache                   `yaml:"exec_caches"`

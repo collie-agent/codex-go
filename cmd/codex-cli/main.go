@@ -20,7 +20,7 @@ import (
 
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Agent runs require CODEX_MYSQL_URL and an explicit migration (codex-migrate or go run ./cmd/migrate).")
+		fmt.Fprintln(flag.CommandLine.Output(), "Agent runs require an explicit migration (codex-migrate or go run ./cmd/migrate). New runs use persistence.driver from YAML, defaulting to MySQL via CODEX_MYSQL_URL.")
 		flag.PrintDefaults()
 	}
 	workspace := flag.String("workspace", "", "workspace directory (required for new runs; optional when resuming)")

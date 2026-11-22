@@ -115,7 +115,7 @@ func TestResponsesStreamLogsTerminalUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(logs.String(), "LLM usage") != 1 || !strings.Contains(logs.String(), "response_id=resp_stream status=completed input_tokens=12 output_tokens=4 cached_input_tokens=2 uncached_input_tokens=10") {
+	if strings.Count(logs.String(), "LLM usage") != 1 || !strings.Contains(logs.String(), "response_id=resp_stream status=completed input_tokens=12 output_tokens=4 reasoning_tokens=unknown cached_input_tokens=2 uncached_input_tokens=10") {
 		t.Fatalf("usage logs: %s", logs.String())
 	}
 }
@@ -214,7 +214,7 @@ func TestResponsesStreamUsageBeforeHTTPBodyEOF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(logs.String(), "LLM usage") != 1 || !strings.Contains(logs.String(), "response_id=resp_done status=completed input_tokens=12 output_tokens=4 cached_input_tokens=2 uncached_input_tokens=10") {
+	if strings.Count(logs.String(), "LLM usage") != 1 || !strings.Contains(logs.String(), "response_id=resp_done status=completed input_tokens=12 output_tokens=4 reasoning_tokens=unknown cached_input_tokens=2 uncached_input_tokens=10") {
 		t.Fatalf("terminal usage lost: %s", logs.String())
 	}
 }

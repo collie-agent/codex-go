@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -67,6 +66,9 @@ func (StepExecution) TableName() string { return "step_execution" }
 // Migrate 必须由独立命令显式调用；普通运行不会自动建表。
 func Migrate(ctx context.Context, db *gorm.DB) error {
 	db = db.WithContext(ctx)
+	if db.Dialector.Name() == "sqlite" {
+		return migrateSQLite(db)
+	}
 	// 新库使用独立 SQL 建表，已有库仍通过 AutoMigrate 升级。
 	schemaSQL, err := loadSchema()
 	if err != nil {
@@ -98,7 +100,8 @@ func Migrate(ctx context.Context, db *gorm.DB) error {
 }
 
 type RunStore struct {
-	db *gorm.DB
+	db     *gorm.DB
+	locker runLocker
 	// 同一持锁连接的检查点事务与健康检查必须串行，防止查询插入事务中。
 	mu *sync.Mutex
 }
@@ -111,23 +114,34 @@ func (s *RunStore) lockConnection() func() {
 	return s.mu.Unlock
 }
 
-func NewRunStore(db *gorm.DB) *RunStore { return &RunStore{db: db} }
-
-// RunLock holds a dedicated MySQL connection for one run. Keeping the same
-// connection for checkpoints is required because GET_LOCK is connection scoped.
-type RunLock struct {
-	conn     *sql.Conn
-	name     string
-	db       *gorm.DB
-	released bool
-	mu       sync.Mutex
-	ctx      context.Context
-	cancel   context.CancelCauseFunc
-	done     chan struct{}
+func NewRunStore(db *gorm.DB) *RunStore {
+	var locker runLocker = mysqlRunLocker{}
+	if db != nil && db.Dialector.Name() == "sqlite" {
+		locker = sqliteRunLocker{}
+	}
+	return &RunStore{db: db, locker: locker}
 }
 
-// AcquireRunLock obtains the run mutex without waiting. The connection is
-// intentionally removed from the pool until Release, including on failures.
+// Release relinquishes the ownership represented by lock.
+func (s *RunStore) Release(ctx context.Context, lock *RunLock) error {
+	return lock.Release(ctx)
+}
+
+// RunLock holds exclusive ownership of one run until it is released.
+type RunLock struct {
+	store  *RunStore
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	locker runLocker
+	once   sync.Once
+}
+
+type runLocker interface {
+	acquire(context.Context, *gorm.DB, string) (*RunLock, error)
+	release(context.Context) error
+}
+
+// AcquireRunLock obtains exclusive ownership of a run without waiting for another owner.
 func (s *RunStore) AcquireRunLock(ctx context.Context, runID string) (*RunLock, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("run lock: database is required")
@@ -135,103 +149,33 @@ func (s *RunStore) AcquireRunLock(ctx context.Context, runID string) (*RunLock, 
 	if runID == "" {
 		return nil, fmt.Errorf("run lock: run_id is required")
 	}
-	sqlDB, err := s.db.DB()
-	if err != nil {
-		return nil, fmt.Errorf("run lock: get SQL connection: %w", err)
-	}
-	conn, err := sqlDB.Conn(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("run lock: acquire connection: %w", err)
-	}
-	name := "codex:run:" + runID
-	var acquired int
-	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, 0)", name).Scan(&acquired); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("run lock: get_lock: %w", err)
-	}
-	if acquired != 1 {
-		_ = conn.Close()
-		return nil, fmt.Errorf("run %s is already running", runID)
-	}
-	// Context forces GORM to clone Statement; assigning ConnPool below must not
-	// replace the shared pool on s.db, which future lock acquisitions need.
-	lockedDB := s.db.Session(&gorm.Session{NewDB: true, Context: ctx})
-	lockedDB.Statement.ConnPool = conn
-	runCtx, cancel := context.WithCancelCause(ctx)
-	lock := &RunLock{conn: conn, name: name, db: lockedDB, ctx: runCtx, cancel: cancel, done: make(chan struct{})}
-	go lock.watch()
-	return lock, nil
+	return s.locker.acquire(ctx, s.db, runID)
 }
 
-// Store returns a RunStore whose writes use the lock-holding connection.
+// Store returns the RunStore to use while holding the lock.
 func (l *RunLock) Store() *RunStore {
 	if l == nil {
 		return nil
 	}
-	return &RunStore{db: l.db, mu: &l.mu}
+	return l.store
 }
 
-// Context is canceled when the caller cancels or the lock connection is lost.
+// Context is canceled when the caller cancels or the backend detects ownership loss.
 // Models, MCP subprocesses, and tools must all use this context.
 func (l *RunLock) Context() context.Context { return l.ctx }
 
-// watch checks the dedicated connection even while a model or tool is running.
-// This is connection health monitoring, not a lease or lock renewal.
-func (l *RunLock) watch() {
-	defer close(l.done)
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-l.ctx.Done():
-			return
-		case <-ticker.C:
-			l.mu.Lock()
-			checkCtx, cancel := context.WithTimeout(l.ctx, time.Second)
-			var owned sql.NullBool
-			err := l.conn.QueryRowContext(checkCtx, "SELECT IS_USED_LOCK(?) = CONNECTION_ID()", l.name).Scan(&owned)
-			cancel()
-			l.mu.Unlock()
-			if l.ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				l.cancel(fmt.Errorf("run lock: connection lost: %w", err))
-				return
-			}
-			if !owned.Valid || !owned.Bool {
-				l.cancel(fmt.Errorf("run lock: ownership lost"))
-				return
-			}
-		}
-	}
-}
-
-// Release explicitly drops the MySQL lock and returns its connection to pool.
+// Release drops ownership of the run.
 func (l *RunLock) Release(ctx context.Context) error {
-	if l == nil || l.released {
+	if l == nil {
 		return nil
 	}
-	l.released = true
-	l.cancel(nil)
-	<-l.done
-	// 运行 context 可能已取消；释放锁仍需独立的短超时，避免带锁连接回池。
-	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	defer cancel()
-	var released sql.NullInt64
-	err := l.conn.QueryRowContext(releaseCtx, "SELECT RELEASE_LOCK(?)", l.name).Scan(&released)
-	if err != nil {
-		// RELEASE_LOCK 失败时丢弃物理连接，由 MySQL 释放连接锁。
-		_ = l.conn.Raw(func(any) error { return driver.ErrBadConn })
-	}
-	closeErr := l.conn.Close()
-	if err != nil {
-		return fmt.Errorf("run lock: release: %w", err)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("run lock: close connection: %w", closeErr)
-	}
-	return nil
+	var err error
+	l.once.Do(func() {
+		l.cancel(nil)
+		// Cancel the run before the backend releases its dedicated connection.
+		err = l.locker.release(ctx)
+	})
+	return err
 }
 
 func newID() (string, error) {
@@ -248,6 +192,12 @@ func (s *RunStore) Create(ctx context.Context, convID, goal, workspace, mode str
 	id, err := newID()
 	if err != nil {
 		return run, err
+	}
+	// An existing conversation is read before the insert. Reserve the SQLite
+	// writer at BEGIN so competing submissions wait instead of failing to upgrade.
+	var options *sql.TxOptions
+	if s.db.Dialector.Name() == "sqlite" {
+		options = &sql.TxOptions{Isolation: sql.LevelSerializable}
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if convID == "" {
@@ -272,9 +222,9 @@ func (s *RunStore) Create(ctx context.Context, convID, goal, workspace, mode str
 			return tx.Create(&ExecutionInstance{ExecutionID: id, RunID: id}).Error
 		}
 		return nil
-	})
+	}, options)
 	if err != nil {
-		return AgentRun{}, fmt.Errorf("create pending run (run the migration command first): %w", err)
+		return AgentRun{}, fmt.Errorf("create pending run: %w", migrationHint(err))
 	}
 	return run, nil
 }
@@ -283,7 +233,7 @@ func (s *RunStore) Get(ctx context.Context, runID string) (AgentRun, error) {
 	defer s.lockConnection()()
 	var run AgentRun
 	err := s.db.WithContext(ctx).First(&run, "run_id = ?", runID).Error
-	return run, err
+	return run, migrationHint(err)
 }
 
 // LatestConversationRun never searches past newer runs: continue must not revive

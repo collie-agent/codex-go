@@ -72,7 +72,7 @@ func testResponseUsage(t *testing.T, level config.LogLevel, usage, input, output
 			lines = append(lines, line)
 		}
 	}
-	want := fmt.Sprintf("task usage-task: [observe] LLM usage model=test-model response_id=resp_usage status=completed input_tokens=%s output_tokens=%s cached_input_tokens=%s uncached_input_tokens=%s", input, output, cached, uncached)
+	want := fmt.Sprintf("task usage-task: [observe] LLM usage model=test-model response_id=resp_usage status=completed input_tokens=%s output_tokens=%s reasoning_tokens=unknown cached_input_tokens=%s uncached_input_tokens=%s", input, output, cached, uncached)
 	if len(lines) != 1 || !strings.HasSuffix(lines[0], want) {
 		t.Fatalf("usage logs=%q, want one line ending %q", lines, want)
 	}
@@ -135,7 +135,7 @@ func TestResponsesUsageLoggedBeforeOutputHandling(t *testing.T) {
 				if len(lines) != 2 {
 					t.Fatalf("usage logs=%q, want one per response", lines)
 				}
-				want := "task usage-task: LLM usage model=test-model status=" + tc.status + " input_tokens=20 output_tokens=5 cached_input_tokens=4 uncached_input_tokens=16"
+				want := "task usage-task: LLM usage model=test-model status=" + tc.status + " input_tokens=20 output_tokens=5 reasoning_tokens=unknown cached_input_tokens=4 uncached_input_tokens=16"
 				for _, line := range lines {
 					if !strings.HasSuffix(line, want) {
 						t.Errorf("usage log=%q, want suffix %q", line, want)

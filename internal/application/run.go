@@ -87,24 +87,24 @@ func Run(ctx context.Context, opts Options) ([]agent.ReactResult, error) {
 		return nil, fmt.Errorf("multi-agent mode requires a multi-agent configuration and vice versa")
 	}
 	opts.Mode = mode
-	db, err := database.OpenFromEnv(ctx)
+	db, err := database.OpenConfigured(ctx, loaded.Global.Persistence)
 	if err != nil {
 		return nil, err
 	}
 	defer database.Close(db)
-	store := database.NewRunStore(db)
+	var writer RunWriter = database.NewRunStore(db)
 	// 普通输入始终创建新运行，是否承接历史目标由模型结合上下文判断。
-	run, err := store.Create(ctx, opts.ConvID, opts.Task, workspace, mode)
+	run, err := writer.Create(ctx, opts.ConvID, opts.Task, workspace, mode)
 	if err != nil {
 		return nil, err
 	}
-	// New runs hold the same per-run connection lock as resumed runs. Every
-	// running/final checkpoint below must use this connection until execution ends.
-	runLock, err := store.AcquireRunLock(ctx, run.RunID)
+	// Keep ownership through the final checkpoint. MySQL checkpoints use its
+	// dedicated connection, while SQLite checkpoints use the main database pool.
+	runLock, err := writer.AcquireRunLock(ctx, run.RunID)
 	if err != nil {
 		return nil, err
 	}
-	defer runLock.Release(ctx)
+	defer writer.Release(ctx, runLock)
 	ctx = runLock.Context()
 	if opts.OnRunLocked != nil {
 		if opts.Interrupt == nil {
@@ -193,8 +193,8 @@ func executionContext(lockCtx context.Context, interrupt *Interrupt) (context.Co
 	return ctx, func() { cancel(nil) }
 }
 
-// executeRun serializes snapshots from concurrent processor branches before
-// committing them through the shared run record and lock-holding connection.
+// executeRun serializes checkpoint writes from concurrent processor branches
+// while the caller holds ownership of the run.
 func executeRun(ctx, executionCtx context.Context, store *database.RunStore, run *database.AgentRun, durable *state.DurableState, orchestrator runOrchestrator, loaded *config.AgentConfig, interrupt *Interrupt) ([]agent.ReactResult, error) {
 	// 新建与恢复共用历史加载入口；历史工具消息只供参考，不恢复旧运行调度。
 	previous, err := store.PreviousRuns(ctx, run)
@@ -215,10 +215,14 @@ func executeRun(ctx, executionCtx context.Context, store *database.RunStore, run
 		}
 	}
 	var checkpointMu sync.Mutex
+	var checkpointErr error
 	orchestrator.SetCheckpoint(func(current *state.DurableState, mode string) error {
 		checkpointMu.Lock()
 		defer checkpointMu.Unlock()
-		return store.SaveDurableCheckpoint(ctx, run, current, mode)
+		if checkpointErr == nil {
+			checkpointErr = store.SaveDurableCheckpoint(ctx, run, current, mode)
+		}
+		return checkpointErr
 	})
 	results, runErr := orchestrator.Run(loaded, durable)
 	runErr = errors.Join(runErr, context.Cause(executionCtx))
@@ -228,12 +232,26 @@ func executeRun(ctx, executionCtx context.Context, store *database.RunStore, run
 	if runErr != nil && errors.Is(context.Cause(executionCtx), ErrInterrupted) {
 		runErr = errors.Join(runErr, ErrInterrupted)
 	}
+	checkpointMu.Lock()
+	saveErr := checkpointErr
+	checkpointMu.Unlock()
+	if saveErr != nil {
+		// Durable state may contain changes from the failed transaction.
+		// Leave the last committed checkpoint available for recovery.
+		if !errors.Is(runErr, saveErr) {
+			runErr = errors.Join(runErr, saveErr)
+		}
+		if errors.Is(runErr, ErrInterrupted) {
+			runErr = errors.Join(runErr, &InterruptPersistenceError{Err: saveErr})
+		}
+		return nil, runErr
+	}
 	return finishRun(ctx, store, run, durable, results, runErr)
 }
 
 // finishRun shares final checkpoint semantics between new and resumed runs.
 // An answer is returned only after its checkpoint commits successfully.
-func finishRun(ctx context.Context, store *database.RunStore, run *database.AgentRun, durable *state.DurableState, results []agent.ReactResult, runErr error) ([]agent.ReactResult, error) {
+func finishRun(ctx context.Context, writer RunWriter, run *database.AgentRun, durable *state.DurableState, results []agent.ReactResult, runErr error) ([]agent.ReactResult, error) {
 	runErr = errors.Join(runErr, context.Cause(ctx))
 	run.CompletionCriteria = durable.CompletionCriteria
 	if runErr != nil {
@@ -276,7 +294,7 @@ func finishRun(ctx context.Context, store *database.RunStore, run *database.Agen
 			return nil, err
 		}
 	}
-	if err := store.Save(ctx, run); err != nil {
+	if err := writer.Save(ctx, run); err != nil {
 		if errors.Is(runErr, ErrInterrupted) {
 			return nil, errors.Join(runErr, &InterruptPersistenceError{Err: err})
 		}

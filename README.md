@@ -97,7 +97,7 @@ agents:
 
 `llm.max_output_tokens` 可设置单次响应的输出预算，例如 `32768`（需在模型和网关允许的范围内）；省略或设为 `0` 时使用服务端默认值，负数不合法。遇到 `status=incomplete`、`incomplete reason=max_output_tokens` 时，可调高此值，并检查网关的输出限制，将大型文件写入拆成多次工具调用。此设置与输入上下文压缩阈值独立；配置了代理专用 `llm` 时需在该块设置。截断响应仍作为失败处理，避免执行不完整的工具参数。
 
-`sys_prompt` 追加到内置压缩指令，省略时继承 `base.sys_prompt`。已有数据库升级后需先执行 `./bin/codex-migrate`，添加 `execution_instance.compaction` 列。完整预算规则、同步等待日志、输出纠错和回读参数见 [ReAct 上下文压缩](docs/react-compaction.md)。
+`sys_prompt` 追加到内置压缩指令，省略时继承 `base.sys_prompt`。已有数据库升级后需先执行 `./bin/codex-migrate --config agent.yaml`，添加 `execution_instance.compaction` 列。完整预算规则、同步等待日志、输出纠错和回读参数见 [ReAct 上下文压缩](docs/react-compaction.md)。
 
 实现入口：[`internal/agent/compact.go`](internal/agent/compact.go)、[`read_tool_result.go`](internal/agent/read_tool_result.go)。
 
@@ -209,11 +209,11 @@ seccomp 进一步限制命名 Unix socket、io_uring 和非本机 ABI；隔离�
 
 ### Persistence & Recovery（持久化与恢复）
 
-MySQL 保存会话、代理运行、计划步骤、执行实例及工具执行记录，迁移由 `codex-migrate` 显式执行。工具执行前先事务登记整批调用，再逐项保存结果；运行检查点保存目标、模式、完成标准、计划和委派进度。保存失败或运行锁失效会停止后续调度，最终答案在保存成功后才输出。
+运行数据库（MySQL 或 SQLite）保存会话、代理运行、计划步骤、执行实例及工具执行记录，迁移由 `codex-migrate` 显式执行。工具执行前先事务登记整批调用，再逐项保存结果；运行检查点保存目标、模式、完成标准、计划和委派进度。保存失败或运行锁失效会停止后续调度，最终答案在保存成功后才输出。
 
 通过 `--run-id` 显式恢复原运行，重放已确认的工具历史、跳过已完成步骤、恢复委派进度；已完成运行直接返回保存结果。若调用已登记但结果缺失，则标记为工具执行结果未知并停止自动恢复，避免重复副作用。这是检查点与确认记录机制，不保证外部工具副作用恰好执行一次。
 
-同一运行通过 MySQL 专用连接锁保证单进程执行，并检查连接与锁归属。进程崩溃后可显式接管；用户主动中断会保存终态，后续输入创建新运行并参考旧历史。凭据和完整 YAML 配置不写入运行记录，恢复使用当前模型与工具配置。
+同一运行同一时刻只允许一个进程执行。进程崩溃后可显式接管；用户主动中断会保存终态，后续输入创建新运行并参考旧历史。凭据和完整 YAML 配置不写入运行记录，恢复使用当前模型与工具配置。
 
 实现入口：[`internal/application/resume.go`](internal/application/resume.go)、[`internal/database/runs.go`](internal/database/runs.go)、[`executions.go`](internal/database/executions.go)、[恢复边界 ADR](docs/adr/0003-resume-at-execution-boundaries.md)。
 
@@ -225,7 +225,7 @@ MySQL 保存会话、代理运行、计划步骤、执行实例及工具执行�
 
 - Go 1.26.0 或兼容该 `go.mod` 的工具链。
 - 文件工具依赖 `find`、`sed` 和 ripgrep（`rg`）；独立 MCP 服务启动时会检查这三个命令。
-- Agent 运行需要已创建的 MySQL 数据库，并通过 `CODEX_MYSQL_URL` 配置连接；纯 MCP 服务不需要数据库。
+- Agent 运行需要已迁移的 MySQL 数据库或 SQLite 文件，配置见[运行数据库](#运行数据库)；纯 MCP 服务不需要数据库。
 - 可访问的 OpenAI Responses API 或兼容接口，以及支持所选输出格式和函数工具调用的模型。
 - 使用 `exec` 时还需要 Linux、bwrap 和可用的 seccomp 隔离能力。
 
@@ -271,14 +271,35 @@ agents:
 
 `agents.observe` 继承 `base.llm`，不具备工具调用能力。Redis 输出默认未启用；需要时按 [Redis 输出](docs/redis-output.md) 配置。
 
+### 运行数据库
+
+本机使用 SQLite 时，把以下设置加到完整的 `agent.yaml` 顶层，与 `base` 同级：
+
+```yaml
+persistence:
+  driver: sqlite
+  path: ./runs.db
+```
+
+`path` 必填，可填绝对路径。相对路径以 YAML 所在目录为基准，例如 `/srv/codex/agent.yaml` 中的 `./runs.db` 指向 `/srv/codex/runs.db`。先准备可写的父目录，迁移命令会创建库文件。CLI、Consumer 和 Server 可在同一台机器上共享该文件。
+
+使用 MySQL 时，先创建数据库，设置 `CODEX_MYSQL_URL`（例如 `mysql://user:password@127.0.0.1:3306/codex-go`）。可显式设置 `persistence.driver: mysql`，省略驱动时也默认使用 MySQL。
+
+首次使用或升级时，先用同一份配置显式迁移，再执行任务。迁移可重复执行。迁移命令和 Server 只读取配置中的持久化设置，也接受仅含 `persistence` 的 YAML；这两个命令省略 `--config` 时沿用 MySQL 环境变量。
+
 ```sh
+./bin/codex-migrate --config agent.yaml
 export OPENAI_API_KEY='your-key'
-export CODEX_MYSQL_URL='mysql://user:password@127.0.0.1:3306/codex-go'
-./bin/codex-migrate
 ./bin/codex-cli --config agent.yaml \
   --task '阅读项目并说明主要模块的职责' \
   --workspace /path/to/workspace \
   --mcp-command ./bin/codex-mcp
+```
+
+恢复时，将 `RUN_ID` 设为原运行 ID，并使用指向同一数据库的配置：
+
+```sh
+./bin/codex-cli --config agent.yaml --run-id "$RUN_ID" --mcp-command ./bin/codex-mcp
 ```
 
 ## 架构
@@ -311,7 +332,7 @@ flowchart TD
     REACT --> STORE
     ORCH --> STORE
     MULTI --> STORE
-    STORE --> DB[("MySQL")]
+    STORE --> DB[("MySQL / SQLite")]
     APP --> OUTPUT["Outputer 运行事件输出"]
     MODEL --> OUTPUT
     OUTPUT --> STDERR["codex.log 诊断信息"]
@@ -319,7 +340,7 @@ flowchart TD
     APP --> ANSWER["codex.log 已保存的最终答案"]
 ```
 
-`codex-cli` 在宿主进程中组织模型调用和状态推进，`codex-mcp` 通过 stdio 提供工具服务；命令隔离在 `exec` 内部实施。MySQL 保存恢复所需的运行记录，Redis Stream 用于可选的事件输出。
+`codex-cli` 在宿主进程中组织模型调用和状态推进，`codex-mcp` 通过 stdio 提供工具服务；命令隔离在 `exec` 内部实施。运行数据库保存恢复所需的运行记录，Redis Stream 用于可选的事件输出。
 
 ### 各执行文件的职责与关系
 
@@ -327,11 +348,11 @@ flowchart TD
 
 | 执行文件 | 作用 | 与其他组件的关系 |
 | --- | --- | --- |
-| `codex-cli` | 从命令行执行或恢复 Agent 任务，输出最终答案 | 调用共享 Application 运行层，访问模型接口和 MySQL，默认启动 `codex-mcp` 子进程；可选 Redis 输出 |
-| `codex-server` | 提供 HTTP 任务提交、恢复、中断及 SSE 事件接口 | 将任务写入 Redis List，由 Consumer 执行；读取 Redis Stream 推送事件，并访问 MySQL 查询运行与工具调用快照 |
-| `codex-consumer` | 消费 Redis List 中的任务，执行或恢复 Agent 运行 | 与 CLI 复用 Application 运行层，访问模型接口和 MySQL，向 Redis Stream 写入事件；默认使用进程内工具，可通过 `--mcp-command` 启动独立 MCP 子进程 |
-| `codex-mcp` | 提供文件读写、搜索与命令执行等 MCP stdio 工具 | 由 CLI、配置了 `--mcp-command` 的 Consumer 或其他 MCP 客户端连接；工具作用于指定 Workspace，独立运行无需 MySQL |
-| `codex-migrate` | 显式创建或升级 MySQL 表结构 | 在首次运行或数据库结构升级时单独执行，为 CLI、Consumer 和 Server 准备持久化表 |
+| `codex-cli` | 从命令行执行或恢复 Agent 任务，输出最终答案 | 调用共享 Application 运行层，访问模型接口和运行数据库，默认启动 `codex-mcp` 子进程；可选 Redis 输出 |
+| `codex-server` | 提供 HTTP 任务提交、恢复、中断及 SSE 事件接口 | 将任务写入 Redis List，由 Consumer 执行；读取 Redis Stream 推送事件，并访问运行数据库查询运行与工具调用快照 |
+| `codex-consumer` | 消费 Redis List 中的任务，执行或恢复 Agent 运行 | 与 CLI 复用 Application 运行层，访问模型接口和运行数据库，向 Redis Stream 写入事件；默认使用进程内工具，可通过 `--mcp-command` 启动独立 MCP 子进程 |
+| `codex-mcp` | 提供文件读写、搜索与命令执行等 MCP stdio 工具 | 由 CLI、配置了 `--mcp-command` 的 Consumer 或其他 MCP 客户端连接；工具作用于指定 Workspace，独立运行无需数据库 |
+| `codex-migrate` | 显式迁移所选数据库 | 在首次运行或数据库结构升级时单独执行，为 CLI、Consumer 和 Server 准备持久化表 |
 
 ```mermaid
 flowchart TD
@@ -346,7 +367,7 @@ flowchart TD
     LOCAL --> WS
     CLI --> API["Responses API 或兼容接口"]
     CONSUMER --> API
-    CLI -->|"运行、检查点与运行事件"| DB[("MySQL")]
+    CLI -->|"运行、检查点与运行事件"| DB[("MySQL / SQLite")]
     CONSUMER -->|"运行、检查点与运行事件"| DB
     SERVER -->|运行与工具调用快照查询| DB
     MIGRATE["codex-migrate"] -->|创建 / 升级表结构| DB
@@ -358,7 +379,7 @@ flowchart TD
 
 命令行路径由 `codex-cli` 直接执行任务；HTTP 路径由 `codex-server` 接收请求，经 Redis 队列交给 `codex-consumer` 执行。Server 和 Consumer 是分别启动的进程，通过 Redis 协作；HTTP 提交成功表示任务已入队。CLI 与 Consumer 共享上述运行时组件，Consumer 不需要调用 CLI 二进制。
 
-首次启动前先创建数据库并执行 `codex-migrate`。HTTP 部署还需启动 Redis、Consumer 和 Server，并让 Server 与 Consumer 使用相同的 Redis 数据库和 MySQL 数据库。接入方式见 [HTTP / SSE 服务](docs/codex-server.md)和 [Redis 任务消费](docs/redis-consumer.md)。
+首次启动前按[运行数据库](#运行数据库)执行迁移。HTTP 部署还需启动 Redis、Consumer 和 Server，并让 Server 与 Consumer 使用相同的 Redis 数据库和运行数据库。接入方式见 [HTTP / SSE 服务](docs/codex-server.md)和 [Redis 任务消费](docs/redis-consumer.md)。
 
 ## 项目功能
 
@@ -403,7 +424,7 @@ cmd/codex-consumer/   Redis 队列消费者，执行或恢复任务
 cmd/mcp/              独立 MCP stdio 服务
 cmd/migrate/          显式创建/升级持久化表
 internal/config/      YAML 校验、基础配置与独立配置解析
-internal/database/    MySQL 连接、显式迁移与运行存取
+internal/database/    MySQL / SQLite 连接、显式迁移与运行存取
 internal/application/ CLI 与 Consumer 共享的持久化运行生命周期
 internal/server/      HTTP 路由、任务事件流与运行快照查询
 internal/consumer/    队列任务消费、并发控制与终态通知

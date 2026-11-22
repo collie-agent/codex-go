@@ -25,6 +25,7 @@ type UsageOutput struct {
 	Status              string `json:"status"`
 	InputTokens         string `json:"input_tokens"`
 	OutputTokens        string `json:"output_tokens"`
+	ReasoningTokens     string `json:"reasoning_tokens"`
 	CachedInputTokens   string `json:"cached_input_tokens"`
 	UncachedInputTokens string `json:"uncached_input_tokens"`
 }
@@ -151,7 +152,7 @@ func (o *StderrOutputer) Emit(ctx context.Context, event OutputEvent) error {
 			}
 			return value
 		}
-		message = fmt.Sprintf("LLM usage model=%s%s status=%s input_tokens=%s output_tokens=%s cached_input_tokens=%s uncached_input_tokens=%s", data.Model, responseID, data.Status, count(data.InputTokens), count(data.OutputTokens), count(data.CachedInputTokens), count(data.UncachedInputTokens))
+		message = fmt.Sprintf("LLM usage model=%s%s status=%s input_tokens=%s output_tokens=%s reasoning_tokens=%s cached_input_tokens=%s uncached_input_tokens=%s", data.Model, responseID, data.Status, count(data.InputTokens), count(data.OutputTokens), count(data.ReasoningTokens), count(data.CachedInputTokens), count(data.UncachedInputTokens))
 	default:
 		return fmt.Errorf("unsupported output kind %q", event.Kind)
 	}

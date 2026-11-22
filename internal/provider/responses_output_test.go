@@ -38,7 +38,7 @@ type outputAnswer struct {
 	Answer string `json:"answer"`
 }
 
-const outputResponse = `{"id":"resp_output","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"answer\":\"ok\"}"}]}],"usage":{"input_tokens":20,"output_tokens":5,"input_tokens_details":{"cached_tokens":4}}}`
+const outputResponse = `{"id":"resp_output","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"answer\":\"ok\"}"}]}],"usage":{"input_tokens":20,"output_tokens":5,"output_tokens_details":{"reasoning_tokens":3},"input_tokens_details":{"cached_tokens":4}}}`
 
 func newOutputTestClient(t *testing.T, body string, streaming bool) *responsesApiClient[outputAnswer] {
 	t.Helper()
@@ -164,7 +164,7 @@ func TestResponsesEmitsUsage(t *testing.T) {
 	if err := json.Unmarshal(events[0].Data, &data); err != nil {
 		t.Fatal(err)
 	}
-	want := UsageOutput{Model: "test-model", ResponseID: "resp_output", Status: "completed", InputTokens: "20", OutputTokens: "5", CachedInputTokens: "4", UncachedInputTokens: "16"}
+	want := UsageOutput{Model: "test-model", ResponseID: "resp_output", Status: "completed", InputTokens: "20", OutputTokens: "5", ReasoningTokens: "3", CachedInputTokens: "4", UncachedInputTokens: "16"}
 	if data != want || events[0].TaskID != "output-task" || events[0].Label != "observe" {
 		t.Fatalf("usage event=%+v data=%+v", events[0], data)
 	}

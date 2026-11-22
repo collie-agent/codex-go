@@ -20,6 +20,7 @@ type GlobalConfig struct {
 	ExecCommands         []string
 	RuntimeDirs          []string
 	Redis                *RedisConfig
+	Persistence          PersistenceConfig
 }
 
 // RedisConfig 返回全局 Redis 设置；未配置时禁用 Stream 输出。

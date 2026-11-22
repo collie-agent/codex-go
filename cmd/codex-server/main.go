@@ -3,8 +3,8 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
-	"github.com/gin-gonic/gin"
 	"log"
 	"net/http"
 	"os"
@@ -12,11 +12,12 @@ import (
 	"syscall"
 	"time"
 
-	"errors"
+	"github.com/collie-agent/codex-go/internal/config"
 	"github.com/collie-agent/codex-go/internal/database"
 	"github.com/collie-agent/codex-go/internal/logging"
 	"github.com/collie-agent/codex-go/internal/rdb"
 	"github.com/collie-agent/codex-go/internal/server"
+	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
@@ -25,6 +26,7 @@ func main() {
 	logDir := flag.String("log-dir", "", "log directory (default ./logs)")
 	addr := flag.String("addr", ":8080", "HTTP listen address")
 	redisURL := flag.String("redis-url", "redis://localhost:6379/0", "Redis URL")
+	configPath := flag.String("config", "", "YAML file containing persistence settings")
 	logging.ParseFlags()
 	if err := logging.Setup(*logDir, ""); err != nil {
 		log.Printf("[ERROR] %v", err)
@@ -33,6 +35,11 @@ func main() {
 	// Gin 自身的路由/恢复诊断也走文件日志，HTTP/SSE 正文仍写入响应。
 	gin.DefaultWriter = logging.DiagnosticWriter{Logger: log.Default()}
 	gin.DefaultErrorWriter = logging.DiagnosticWriter{Logger: log.Default()}
+	persistence, err := config.LoadPersistence(*configPath)
+	if err != nil {
+		log.Printf("[ERROR] %v", err)
+		os.Exit(1)
+	}
 	opts, err := redis.ParseURL(*redisURL)
 	if err != nil {
 		log.Printf("[ERROR] %v", err)
@@ -46,7 +53,8 @@ func main() {
 		log.Printf("[ERROR] %v", err)
 		os.Exit(1)
 	}
-	db, err := database.OpenFromEnv(ctx)
+	// 会话历史和运行状态使用同一个已配置的持久化后端。
+	db, err := database.OpenConfigured(ctx, persistence)
 	if err != nil {
 		log.Printf("[ERROR] %v", err)
 		os.Exit(1)
