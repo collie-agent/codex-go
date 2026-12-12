@@ -129,6 +129,7 @@ func (g *fileProgressGuard) observe(batch BatchEvidence, durable *state.DurableS
 	}()
 	hasObservation, newEvidence := false, false
 	var references []string
+	patched := false
 	for _, call := range batch.Completed {
 		if call == nil {
 			continue
@@ -158,6 +159,10 @@ func (g *fileProgressGuard) observe(batch BatchEvidence, durable *state.DurableS
 			if e := call.SearchEvidence; e != nil {
 				reference += fmt.Sprintf(" query=%s version=%s offset=%d positions=%v eof=%t", e.Query, e.Version, e.Offset, e.Positions, e.EOF)
 			}
+		case config.ApplyPatchMCPToolName:
+			patched = patched || call.Status == filemcp.ToolCallSuceessStatus
+			newEvidence = true
+			continue
 		default:
 			// Tools without an evidence contract remain conservatively unknown.
 			newEvidence = true
@@ -168,6 +173,10 @@ func (g *fileProgressGuard) observe(batch BatchEvidence, durable *state.DurableS
 		if fresh || (call.Status != filemcp.ToolCallSuceessStatus && !isCommandProgressTool(call.ToolName)) {
 			newEvidence = true
 		}
+	}
+	if patched {
+		// 同批次的验证可能先于补丁执行，下一批仍须允许无快照的重新验证。
+		g.resetUnversionedVerification()
 	}
 	for _, call := range batch.Cached {
 		if call == nil {

@@ -236,7 +236,7 @@ func TestReactResumeHandoffSourcesFitContextAndExposeGaps(t *testing.T) {
 			if !strings.Contains(last, "剩余修改窗口为 2 轮") {
 				t.Errorf("saved window lost: %s", last)
 			}
-			writeObservationResponse(w, []any{observationMessage(`{"exploration":{"choice":"extend","gap":"missing.go source","blocking_reason":"need hunk context","investigation":"read missing.go","exit_condition":"required line is available"}}`)})
+			writeObservationResponse(w, []any{observationMessage(`{"exploration":{"choice":"extend","gap":"missing.go source","blocking_reason":"need hunk context","investigation":"read missing.go","investigation_paths":["missing.go"],"exit_condition":"required line is available"}}`)})
 			return
 		}
 		if requests == 2 {

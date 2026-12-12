@@ -55,7 +55,7 @@ func TestReactImplementationPromptIsLastUserMessage(t *testing.T) {
 		}
 		if implementing {
 			last := body.Input[len(body.Input)-1]
-			for _, want := range []string{prefix + "3 轮", "target_files", "next_operation", "grep", "read_file", "工作区检查", "探索延期", "unable", "修改后，优先运行覆盖本次行为变更的测试，再根据影响范围扩大验证"} {
+			for _, want := range []string{prefix + "3 轮", "next_operation", "如需确认当前源码，用 read_file 读取 target_files 中的单个文件", "行号不明时，先用 grep", "仅在需要核对当时的证据时，用 read_tool_result", "工作区检查", "探索延期", "unable", "修改后，优先运行覆盖本次行为变更的测试，再根据影响范围扩大验证"} {
 				if last.Role != "user" || !strings.Contains(last.Content, want) {
 					t.Errorf("missing last user instruction %q: %+v", want, last)
 				}

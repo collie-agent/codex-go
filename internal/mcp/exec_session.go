@@ -24,36 +24,39 @@ type sessionQuery struct {
 // Timing is server-observed: model latency counts toward elapsed_ms, and
 // waited_ms reports only this poll. Neither polling nor output renews the limit.
 type sessionResult struct {
-	Purpose    string `json:"purpose"`
-	ElapsedMS  int64  `json:"elapsed_ms"`
-	WaitedMS   int64  `json:"waited_ms"`
-	LifetimeMS int64  `json:"lifetime_ms"`
-	SessionID  string `json:"session_id"`
-	State      string `json:"state"`
-	Stdout     string `json:"stdout"`
-	Stderr     string `json:"stderr"`
-	NextCursor int64  `json:"next_cursor"`
-	Truncated  bool   `json:"truncated"`
-	ExitCode   *int   `json:"exit_code,omitempty"`
-	Error      string `json:"error,omitempty"`
-	ErrorKind  string `json:"error_kind,omitempty"`
+	Purpose       string `json:"purpose"`
+	ElapsedMS     int64  `json:"elapsed_ms"`
+	WaitedMS      int64  `json:"waited_ms"`
+	LifetimeMS    int64  `json:"lifetime_ms"`
+	SessionID     string `json:"session_id"`
+	State         string `json:"state"`
+	Stdout        string `json:"stdout"`
+	Stderr        string `json:"stderr"`
+	NextCursor    int64  `json:"next_cursor"`
+	Truncated     bool   `json:"truncated"`
+	ExitCode      *int   `json:"exit_code,omitempty"`
+	HasFormatDiff bool   `json:"has_format_diff,omitempty"`
+	Error         string `json:"error,omitempty"`
+	ErrorKind     string `json:"error_kind,omitempty"`
 }
 
 type execSession struct {
-	purpose  string
-	started  time.Time
-	lifetime time.Duration
-	mu       sync.Mutex
-	id       string
-	logs     []sessionLog
-	cursor   int64
-	done     chan struct{}
-	changed  chan struct{}
-	cancel   context.CancelFunc
-	exited   bool
-	result   CommandResult
-	err      error
-	stopped  bool
+	purpose       string
+	started       time.Time
+	lifetime      time.Duration
+	mu            sync.Mutex
+	id            string
+	logs          []sessionLog
+	cursor        int64
+	done          chan struct{}
+	changed       chan struct{}
+	cancel        context.CancelFunc
+	exited        bool
+	result        CommandResult
+	err           error
+	stopped       bool
+	formatCheck   bool
+	hasFormatDiff bool
 }
 
 type sessionLog struct {
@@ -68,6 +71,10 @@ const maxExecSessions = 32
 func (s *execSession) write(stderr bool, data []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A later poll may have advanced past the filenames or lost them to truncation.
+	if s.formatCheck && !stderr && len(data) > 0 {
+		s.hasFormatDiff = true
+	}
 	s.logs = append(s.logs, sessionLog{offset: s.cursor, stderr: stderr, text: string(data)})
 	s.cursor += int64(len(data))
 	// Keep only the newest bytes. Absolute cursors make lost output explicit
@@ -209,6 +216,7 @@ func buildSessionResult(s *execSession, cursor int64, waitStarted time.Time) ses
 	out.Stdout, out.Stderr = stdout.String(), stderr.String()
 	if s.exited {
 		out.State = "exited"
+		out.HasFormatDiff = s.hasFormatDiff
 		code := s.result.ExitCode
 		out.ExitCode = &code
 		if s.err != nil {
@@ -301,7 +309,12 @@ Every successful call creates a new process session, including repeated identica
 		}
 		limit := min(r.cfg.Timeout, 5*time.Minute)
 		lifetime, cancel := context.WithTimeout(context.Background(), limit)
-		s := &execSession{purpose: CommandPurpose(args.Command, args.Args), started: time.Now(), lifetime: limit, id: hex.EncodeToString(id[:]), done: make(chan struct{}), changed: make(chan struct{}), cancel: cancel}
+		purpose := CommandPurpose(args.Command, args.Args)
+		s := &execSession{
+			purpose: purpose, started: time.Now(), lifetime: limit, id: hex.EncodeToString(id[:]),
+			done: make(chan struct{}), changed: make(chan struct{}), cancel: cancel,
+			formatCheck: args.Command == "gofmt" && purpose == "verification",
+		}
 		owner.sessions[s.id] = s
 		go func() {
 			defer cancel()

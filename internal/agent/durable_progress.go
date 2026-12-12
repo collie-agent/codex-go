@@ -200,6 +200,9 @@ func (r *BaseReactProcess[T]) finishProgress(worker *Worker[T], modelContext sta
 		}
 		worker.corrections = append(worker.corrections, "Execution budget closing: "+reason+". Return one final failed result summarizing recorded changes, verification, unfinished work and stop reason. Do not call tools or claim completion.")
 		request := modelContext.ModelRequest()
+		if progress.Exploration.ModificationConfirmed {
+			request.TrailingContext += progress.Exploration.verificationScopeContext(durable.ToolExecutions)
+		}
 		request.AllowTools = false
 		result, _, tools, err := worker.Run(frozenCompactContext{Contexter: modelContext, request: request})
 		if err == nil && len(tools) == 0 {

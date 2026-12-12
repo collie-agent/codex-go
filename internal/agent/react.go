@@ -54,8 +54,8 @@ func NewReactProcess[T ReactSchema](ctx context.Context, toolConfig filemcp.Conf
 }
 
 // NewReactProcessWithCommand connects to a separately built MCP server over stdio.
-func NewReactProcessWithCommand[T ReactSchema](ctx context.Context, command *exec.Cmd) (*ReactProcess[T], error) {
-	base, err := newBaseReactProcessWithCommand[T](ctx, command)
+func NewReactProcessWithCommand[T ReactSchema](ctx context.Context, workspace string, command *exec.Cmd) (*ReactProcess[T], error) {
+	base, err := newBaseReactProcessWithCommand[T](ctx, workspace, command)
 	if err != nil {
 		return nil, err
 	}

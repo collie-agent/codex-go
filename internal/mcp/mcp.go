@@ -18,8 +18,9 @@ import (
 type ToolCallStatus string
 
 const (
-	ToolCallSuceessStatus = "success"
-	ToolCallFailedStatus  = "failed"
+	ToolCallSuceessStatus  = "success"
+	ToolCallFailedStatus   = "failed"
+	ToolCallRejectedStatus = "rejected" // 准入拒绝，工具未执行。
 )
 
 // Config contains settings shared by the tools registered on an MCP server.

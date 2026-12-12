@@ -44,9 +44,9 @@ func NewMultiAgentProcessorOrchestrator(ctx context.Context, tools filemcp.Confi
 	return &MultiAgentProcessorOrchestrator{ctx: ctx, toolConfig: tools}
 }
 
-func NewMultiAgentProcessorOrchestratorWithCommand(ctx context.Context, command string, args ...string) *MultiAgentProcessorOrchestrator {
-	o := NewMultiAgentProcessorOrchestrator(ctx, filemcp.Config{})
-	commandArgs := slices.Clone(args)
+func NewMultiAgentProcessorOrchestratorWithCommand(ctx context.Context, workspace, command string, args ...string) *MultiAgentProcessorOrchestrator {
+	o := NewMultiAgentProcessorOrchestrator(ctx, filemcp.Config{Workspace: workspace})
+	commandArgs := append([]string{"--workspace", workspace}, args...)
 	o.mcpCommand = func() *exec.Cmd {
 		return exec.CommandContext(ctx, command, commandArgs...)
 	}
@@ -414,7 +414,7 @@ func (r *multiAgentRun) invoke(task DelegatedTask, reports []DelegatedTask, pare
 	var process *MultiAgentReactProcess
 	var err error
 	if r.o.mcpCommand != nil {
-		process, err = NewMultiAgentReactProcessWithCommand(ctx, r.o.mcpCommand())
+		process, err = NewMultiAgentReactProcessWithCommand(ctx, r.o.toolConfig.Workspace, r.o.mcpCommand())
 	} else {
 		process, err = NewMultiAgentReactProcess(ctx, r.o.toolConfig)
 	}

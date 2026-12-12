@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/collie-agent/codex-go/internal/config"
 	state "github.com/collie-agent/codex-go/internal/context"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -85,7 +86,7 @@ func (q rejectedRead) historicalPage(history []*state.ToolResult) string {
 		if q.pattern != nil && !matchesSourceLine(q.pattern, text) {
 			continue
 		}
-		return fmt.Sprintf("%s:%d-%d 可回读 read_tool_result({\"call_id\":%q,\"offset\":0,\"limit\":20000})。", q.path, start, end, call.ToolCallId)
+		return fmt.Sprintf("若需核对 %s:%d-%d 当时的源码，可用 read_tool_result({\"call_id\":%q,\"offset\":0,\"limit\":20000}) 回读。", q.path, start, end, call.ToolCallId)
 	}
 	return ""
 }
@@ -101,8 +102,93 @@ func matchesSourceLine(pattern *regexp.Regexp, text string) bool {
 	return false
 }
 
-func (e *explorationState) rejectedReadHints(params []*sdk.CallToolParams, history []*state.ToolResult, extensionBudget int) string {
+func (e *explorationState) rejectedBatchHints(params []*sdk.CallToolParams, calls map[string]string, history []*state.ToolResult, extensionBudget int) string {
 	var hints strings.Builder
+	locatingTarget := e.awaitingTargetChange()
+	canExtend := e.Extensions < e.Policy.MaxExtensions && extensionBudget >= e.Policy.ExtensionTurns
+	// 按原调用顺序反馈实际准入分类，避免历史源码提示掩盖可单独重提的目标读取。
+	for _, param := range params {
+		id, _ := param.Meta[toolCallIDMetaKey].(string)
+		purpose := calls[id]
+		fmt.Fprintf(&hints, "\n- %s call_id=%q", param.Name, id)
+		locationTool := isTargetLocationTool(config.McpToolName(param.Name))
+		if locationTool {
+			var args struct {
+				Path          string
+				Pattern       string
+				Offset, Limit *int
+			}
+			raw, err := json.Marshal(param.Arguments)
+			if err == nil && json.Unmarshal(raw, &args) == nil {
+				fmt.Fprintf(&hints, " path=%q", args.Path)
+				if param.Name == "grep" && args.Pattern != "" {
+					fmt.Fprintf(&hints, " pattern=%.300q", args.Pattern)
+				}
+				if param.Name == "read_file" && args.Offset != nil {
+					fmt.Fprintf(&hints, " offset=%d", *args.Offset)
+				}
+				if param.Name == "read_file" && args.Limit != nil {
+					fmt.Fprintf(&hints, " limit=%d", *args.Limit)
+				}
+			}
+		}
+		search, script := false, false
+		if purpose == "investigation" && (param.Name == "exec" || param.Name == "exec_start") {
+			var args struct {
+				Command string
+				Args    []string
+			}
+			if raw, err := json.Marshal(param.Arguments); err == nil && json.Unmarshal(raw, &args) == nil {
+				search = args.Command == "rg" || args.Command == "grep"
+				script = args.Command == "python" || args.Command == "python3"
+				if args.Command != "" {
+					fmt.Fprintf(&hints, " command=%.100q", args.Command)
+				}
+				// 搜索参数可交代原查询范围。解释器的脚本内容不复述。
+				if search {
+					fmt.Fprintf(&hints, " args=%.500s", fmt.Sprintf("%q", args.Args))
+				}
+			}
+		}
+		fmt.Fprintf(&hints, " [%s] ", purpose)
+		if purpose == "investigation" {
+			hints.WriteString("本项未执行：探索额度已耗尽。")
+			if locationTool && locatingTarget {
+				hints.WriteString("定位源码时，path 必须指向当前 target_files 中的单个文件。")
+			} else if (locationTool || search) && canExtend {
+				hints.WriteString("若仍需此查询，本轮只提交 exploration.choice=extend。用 investigation_paths 列出上面的路径，在 investigation 说明要确认什么，获批后用原生文件调查工具查询。implement 不授予调查额度。")
+			}
+			if script {
+				if locatingTarget {
+					hints.WriteString("若该脚本用于已明确的目标修改，请改用 apply_patch。")
+				} else {
+					hints.WriteString("若该脚本用于已明确的修改，先单独提交 exploration.choice=implement，下一批用 apply_patch 应用具体补丁。")
+				}
+			}
+		} else {
+			hints.WriteString("受同批调查调用影响，本项未执行。")
+			if locatingTarget || purpose == "verification" || purpose == "workspace_check" || (purpose == "modification" && e.VerifiedFollowup != nil) {
+				hints.WriteString("可用原参数单独重提。")
+			}
+		}
+	}
+	if locatingTarget {
+		e.appendRejectedReadHints(&hints, params, history)
+		hints.WriteString("\n已有证据足够时直接修改目标。")
+	} else {
+		hints.WriteString("\n已有证据足以直接写出补丁时，单独提交 exploration.choice=implement，设置 next_operation_type=modification，列出目标文件和具体补丁操作。")
+	}
+	// extensionBudget 已预留下一次独立决策及最终收尾轮，与延期审批的可用额度一致。
+	if canExtend {
+		hints.WriteString("若缺失源码阻塞修改，单独提交 exploration.choice=extend，填写 gap、blocking_reason、investigation、investigation_paths（准确的工作区相对路径）和 exit_condition。")
+	} else {
+		hints.WriteString("探索延期额度不足。")
+	}
+	hints.WriteString("无法继续时选择 unable。")
+	return hints.String()
+}
+
+func (e *explorationState) appendRejectedReadHints(hints *strings.Builder, params []*sdk.CallToolParams, history []*state.ToolResult) {
 	seen := make(map[string]bool)
 	add := func(q rejectedRead) {
 		hint := q.historicalPage(history)
@@ -133,13 +219,4 @@ func (e *explorationState) rejectedReadHints(params []*sdk.CallToolParams, histo
 			}
 		}
 	}
-	hints.WriteString("\n已有证据足够时直接修改目标。")
-	// extensionBudget 已预留下一次独立决策及最终收尾轮，与延期审批的可用额度一致。
-	if e.Extensions < e.Policy.MaxExtensions && extensionBudget >= e.Policy.ExtensionTurns {
-		hints.WriteString("若缺失源码阻塞修改，单独提交 choice=extend，填写 gap、blocking_reason、investigation（指定文件和所需范围）、exit_condition。")
-	} else {
-		hints.WriteString("探索延期额度不足。")
-	}
-	hints.WriteString("无法继续时选择 unable。")
-	return hints.String()
 }

@@ -117,7 +117,7 @@ func TestReactCleansUpServerBeforeRunReturns(t *testing.T) {
 				var err error
 				workspace := t.TempDir()
 				if external {
-					process, err = NewReactProcessWithCommand[ReactResult](ctx, exec.CommandContext(ctx, binary, "--workspace", workspace, "--exec-network", "host", "--log-dir", t.TempDir()))
+					process, err = NewReactProcessWithCommand[ReactResult](ctx, workspace, exec.CommandContext(ctx, binary, "--workspace", workspace, "--exec-network", "host", "--log-dir", t.TempDir()))
 				} else {
 					process, err = NewReactProcess[ReactResult](ctx, filemcp.Config{Workspace: workspace, ExecNetwork: "host"})
 				}

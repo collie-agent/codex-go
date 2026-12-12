@@ -265,7 +265,7 @@ func TestMultiAgentExplorationExhaustionIsBusinessFailureWithoutEntryCriteria(t 
 		calls++
 		if calls <= 2 {
 			// No extensions or corrections are available; no supplied entry criteria.
-			multiResponse(w, `{"result":{"exploration":{"task_type":"modification","basis":"requested fix","choice":"extend","gap":"missing source","blocking_reason":"cannot locate target","investigation":"list directory","exit_condition":"find source"}},"next":[]}`)
+			multiResponse(w, `{"result":{"exploration":{"task_type":"modification","basis":"requested fix","choice":"extend","gap":"missing source","blocking_reason":"cannot locate target","investigation":"list directory","investigation_paths":["."],"exit_condition":"find source"}},"next":[]}`)
 		} else {
 			multiResponse(w, `{"result":{"status":"completed","answer":"untrusted success"},"next":[{"agent":"worker","task":"must not run","completion_criteria":["none"]}]}`)
 		}
@@ -328,7 +328,7 @@ func TestMultiAgentExplorationFailureAndIndependentDelegations(t *testing.T) {
 		case n == 1:
 			writeObservationResponse(w, modificationTool("read", "read_file", map[string]any{"path": "main.go"}))
 		case key == "blocked" && n == 2:
-			multiResponse(w, `{"result":{"exploration":{"task_type":"modification","basis":"fix requested","choice":"extend","gap":"missing target","blocking_reason":"cannot patch","investigation":"search","exit_condition":"target found"}},"next":[]}`)
+			multiResponse(w, `{"result":{"exploration":{"task_type":"modification","basis":"fix requested","choice":"extend","gap":"missing target","blocking_reason":"cannot patch","investigation":"search","investigation_paths":["main.go"],"exit_condition":"target found"}},"next":[]}`)
 		case key == "blocked":
 			multiResponse(w, `{"result":{"status":"completed","answer":"untrusted success"},"next":[{"agent":"forbidden"}]}`)
 		case n == 2:

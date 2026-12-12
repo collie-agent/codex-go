@@ -252,7 +252,7 @@ func TestResumeExplorationAcrossRepeatedFailuresEventuallyModifiesAndVerifies(t 
 	}
 	outputs := [][]any{
 		tool("read", "read_file", map[string]string{"path": "main.go"}), nil,
-		message(`{"exploration":{"task_type":"modification","basis":"requested package change","choice":"extend","gap":"missing module context","blocking_reason":"need package context","investigation":"list workspace","exit_condition":"package context confirmed"}}`),
+		message(`{"exploration":{"task_type":"modification","basis":"requested package change","choice":"extend","gap":"missing module context","blocking_reason":"need package context","investigation":"list workspace","investigation_paths":["."],"exit_condition":"package context confirmed"}}`),
 		tool("list", "list_dir", map[string]string{"path": "."}), nil,
 		message(`{"exploration":{"choice":"implement","target":"main.go: change package","target_files":["main.go"],"evidence":"main.go declares package old","next_operation":"apply patch"}}`),
 		tool("noop", "apply_patch", map[string]string{"patch": "--- main.go\n+++ main.go\n@@ -1 +1 @@\n-package old\n+package old\n"}), nil,

@@ -22,12 +22,13 @@ import (
 
 func TestOrchestratorWithCommand(t *testing.T) {
 	command := filepath.Join(t.TempDir(), "missing-mcp")
-	args := []string{"--workspace", t.TempDir(), "--timeout", "30s"}
-	o := NewProcessorOrchestratorWithCommand(context.Background(), command, args...)
+	workspace := t.TempDir()
+	args := []string{"--timeout", "30s"}
+	o := NewProcessorOrchestratorWithCommand(context.Background(), workspace, command, args...)
 	if o.rootAgentType != ReactAgentType {
 		t.Fatalf("rootAgentType = %q; want ReAct", o.rootAgentType)
 	}
-	wantArgs := append([]string{command}, args...)
+	wantArgs := append([]string{command, "--workspace", workspace}, args...)
 	args[0] = "changed"
 	first, second := o.mcpCommand(), o.mcpCommand()
 	if first == second || !slices.Equal(first.Args, wantArgs) || !slices.Equal(second.Args, wantArgs) {

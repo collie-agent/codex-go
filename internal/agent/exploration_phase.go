@@ -56,16 +56,24 @@ func (e *explorationState) reserveExplorationTurn() bool {
 	return true
 }
 
-func (e *explorationState) needsDecision(result *ReactResult, hasTools bool, purpose string, reserved bool) bool {
-	if result.Exploration != nil {
+func (e *explorationState) needsDecision(result *ReactResult, hasTools bool, purpose string, reserved bool, history []*state.ToolResult) bool {
+	if result.Exploration != nil || e.scopeDecisionRequired() {
 		return true
 	}
 	if reserved || !e.required() {
 		return false
 	}
-	verification := hasTools && purpose == "verification"
-	completion := !hasTools && result.Status == CompletedReactStatus && e.ModificationConfirmed
-	return e.Pending || !(verification || completion)
+	if !hasTools && e.ModificationConfirmed {
+		switch result.Status {
+		case FailedReactStatus:
+			return false
+		case CompletedReactStatus:
+			// 纠错轮可以收尾，但完成必须有最近一次目标变更后的成功验证。
+			return e.Pending && e.latestVerification(history) != verificationPassed
+		}
+	}
+	verification := hasTools && (purpose == "verification" || (e.ModificationConfirmed && purpose == "workspace_check"))
+	return e.Pending || !verification
 }
 
 func (e *explorationState) allowVerificationRetry(purpose string, calls map[string]string) bool {
@@ -107,7 +115,7 @@ func (e *explorationState) requireCorrection(err error) explorationDecisionOutco
 	return outcome
 }
 
-func (e *explorationState) applyDecision(d *state.ExplorationDecision, hasTools, reserved bool, remaining int) explorationDecisionOutcome {
+func (e *explorationState) applyDecision(d *state.ExplorationDecision, hasTools, reserved bool, remaining int, workspace string) explorationDecisionOutcome {
 	if reserved && d != nil {
 		e.Used--
 	}
@@ -115,17 +123,32 @@ func (e *explorationState) applyDecision(d *state.ExplorationDecision, hasTools,
 	candidate := *e
 	var reason string
 	var err error
-	if hasTools && e.Phase == phaseImplement {
+	scopeDecision := e.scopeDecisionRequired()
+	if scopeDecision && (d == nil || d.Choice == "") {
+		err = fmt.Errorf("extension scope correction requires a standalone extend, implement or unable decision")
+	} else if hasTools && (e.Phase == phaseImplement || (d != nil && (e.ModificationConfirmed || scopeDecision))) {
 		err = fmt.Errorf("phase decision must be standalone; mixed tool batch was not executed")
 	} else {
-		reason, err = candidate.decide(d, remaining)
+		reason, err = candidate.decide(d, remaining, workspace)
 	}
 	if err == nil {
+		if !hasTools && d != nil && d.Choice == "implement" && e.ModificationConfirmed {
+			// 保留已有变更证据及验证结果，待实际写入时才开启新的修改窗口。
+			e.VerifiedFollowup = candidate.Handoff
+			e.Pending = false
+			e.Rejection = ""
+			e.ExtensionScopeRejections = 0
+			return explorationDecisionOutcome{}
+		}
 		candidate.Pending = false
+		if d != nil && d.Choice == "implement" {
+			candidate.Rejection = ""
+			candidate.ExtensionScopeRejections = 0
+		}
 		*e = candidate
 		return explorationDecisionOutcome{stopReason: reason}
 	}
-	if e.awaitingTargetChange() {
+	if e.awaitingTargetChange() && !scopeDecision {
 		e.ModificationLeft--
 		e.Pending = false
 		e.Rejection = fmt.Sprintf("Exploration decision rejected: %s; apply a target modification, submit a valid standalone extend decision or choose unable. modification_left=%d", err, e.ModificationLeft)
@@ -134,7 +157,7 @@ func (e *explorationState) applyDecision(d *state.ExplorationDecision, hasTools,
 	return e.requireCorrection(err)
 }
 
-func (e *explorationState) decide(d *state.ExplorationDecision, remaining int) (string, error) {
+func (e *explorationState) decide(d *state.ExplorationDecision, remaining int, workspace string) (string, error) {
 	if d == nil {
 		return "", fmt.Errorf("exploration threshold requires classification and phase decision")
 	}
@@ -177,6 +200,16 @@ func (e *explorationState) decide(d *state.ExplorationDecision, remaining int) (
 	}
 	switch d.Choice {
 	case "implement":
+		// 旧协议可以省略类型。实际工具批次仍按运行时识别的用途审批。
+		switch d.NextOperationType {
+		case "", "modification":
+		case "investigation":
+			return "", fmt.Errorf("implement next_operation_type=investigation cannot start implementation; submit a standalone extend decision with investigation_paths, the scope and exit condition")
+		case "verification":
+			return "", fmt.Errorf("implement next_operation_type=verification cannot start implementation; use a standalone verification batch when tools are available")
+		default:
+			return "", fmt.Errorf("invalid implement next_operation_type %q; use modification for a concrete edit", d.NextOperationType)
+		}
 		// 使用 skip_next_operation 数字字段检测否定语义，避免字符串匹配。
 		if d.SkipNextOperation == 1 {
 			return "", fmt.Errorf("implement next_operation must describe a concrete modification; use normal completion for verified existing changes")
@@ -201,7 +234,14 @@ func (e *explorationState) decide(d *state.ExplorationDecision, remaining int) (
 		if remaining < e.Policy.ExtensionTurns {
 			return "", fmt.Errorf("insufficient total decision budget for extension; choose implement or unable")
 		}
+		paths, err := normalizeExtensionPaths(d.InvestigationPaths)
+		if err != nil {
+			return "", err
+		}
 		e.Extensions++
+		e.ExtensionPaths = paths
+		e.ExtensionDirectories = extensionDirectories(workspace, paths)
+		e.ExtensionScopeRejections = 0
 		e.Rejection = ""
 		if e.Phase != phaseImplement {
 			e.Phase = phaseExploring
@@ -212,6 +252,7 @@ func (e *explorationState) decide(d *state.ExplorationDecision, remaining int) (
 			return "", fmt.Errorf("unable requires reason and execution_state")
 		}
 		e.Handoff = d
+		e.VerifiedFollowup = nil
 		e.Phase = phaseUnable
 		return e.stopReason(), nil
 	default:

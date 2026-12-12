@@ -199,6 +199,7 @@ func (e *explorationState) reconcile(completed []*state.ToolResult) {
 		if record.Outcome == "pending" {
 			record.Outcome = "unknown"
 		}
+		e.finishVerifiedFollowup(completed)
 		record.Applied = true
 	}
 }
@@ -280,7 +281,7 @@ func (e *explorationState) storedResultPurpose(param *sdk.CallToolParams, histor
 	if err != nil || json.Unmarshal(raw, &query) != nil || query.CallID == "" {
 		return "investigation"
 	}
-	if e.Phase == phaseImplement {
+	if e.Phase == phaseImplement || len(e.ExtensionPaths) > 0 {
 		// 当前实例的持久化历史保留了压缩前的调用及状态。回读成功结果不消耗探索额度。
 		for _, call := range history {
 			if call != nil && call.ToolCallId == query.CallID && call.Status == filemcp.ToolCallSuceessStatus {
@@ -433,8 +434,44 @@ func (e *explorationState) confirmSessionModification(completed []*state.ToolRes
 	}
 }
 
-// 完成证据从本实例落盘的实际调用推导，恢复时不凭模型声明或当前工作区补造。
-func (e *explorationState) preHandoffVerified(history []*state.ToolResult) bool {
+type verificationOutcome uint8
+
+const (
+	verificationUnknown verificationOutcome = iota
+	verificationPassed
+	verificationFailed
+)
+
+// 验证结果从本实例落盘的实际调用推导，恢复时不凭模型声明或当前工作区补造。
+func (e *explorationState) latestVerification(history []*state.ToolResult) verificationOutcome {
+	attempts := e.verificationAttempts(history)
+	if len(attempts) == 0 {
+		return verificationUnknown
+	}
+	// 同批次可能跑了多个测试。任何明确失败都优先于同批的成功或未知结果。
+	outcome := verificationPassed
+	for _, attempt := range attempts {
+		if attempt.batch != attempts[0].batch {
+			break
+		}
+		if attempt.outcome == verificationFailed {
+			return verificationFailed
+		}
+		if attempt.outcome == verificationUnknown {
+			outcome = verificationUnknown
+		}
+	}
+	return outcome
+}
+
+type verificationAttempt struct {
+	batch   int
+	command string
+	outcome verificationOutcome
+}
+
+// 保留实际命令的范围。同一批的工作区检查和回读不会替代测试结果。
+func (e *explorationState) verificationAttempts(history []*state.ToolResult) []verificationAttempt {
 	latest := 0
 	for _, evidence := range e.ModificationEvidence {
 		if evidence.Batch > latest {
@@ -442,36 +479,73 @@ func (e *explorationState) preHandoffVerified(history []*state.ToolResult) bool 
 		}
 	}
 	if latest == 0 {
-		return false
+		return nil
 	}
-	// 以后续验证为准，不能让较早的成功掩盖最新失败或未知结果。
+	var attempts []verificationAttempt
 	for i := len(e.Accounting) - 1; i >= 0; i-- {
 		record := e.Accounting[i]
-		if record.Batch <= latest || record.Purpose != "verification" {
+		if record.Batch <= latest {
 			continue
 		}
-		found := 0
-		valid := record.Outcome == "known"
 		for _, call := range history {
-			if call.Batch != record.Batch {
+			if call.Batch != record.Batch || record.Calls[call.ToolCallId] != "verification" || !isCommandProgressTool(call.ToolName) {
 				continue
 			}
-			if _, ok := record.Calls[call.ToolCallId]; !ok {
+			var args struct{ Command string }
+			_ = json.Unmarshal([]byte(call.Arguments), &args)
+			if args.Command == "git" {
 				continue
 			}
-			found++
-			var out struct {
-				ExitCode  *int   `json:"exit_code"`
-				State     string `json:"state"`
-				ErrorKind string `json:"error_kind"`
+			attempt := verificationAttempt{batch: record.Batch, command: call.ToolName + " " + call.Arguments}
+			var result struct {
+				ExitCode      *int   `json:"exit_code"`
+				State         string `json:"state"`
+				ErrorKind     string `json:"error_kind"`
+				HasFormatDiff bool   `json:"has_format_diff"`
 			}
-			if call.Status != filemcp.ToolCallSuceessStatus || !isCommandProgressTool(call.ToolName) || !commandResultPayload(call, &out) || out.ExitCode == nil || *out.ExitCode != 0 || out.State == "running" || out.ErrorKind != "" {
-				valid = false
+			if call.Status == filemcp.ToolCallSuceessStatus && commandResultPayload(call, &result) && result.ExitCode != nil && result.State != "running" && result.ErrorKind == "" {
+				// gofmt -l exits zero even when it lists files that need formatting.
+				if *result.ExitCode != 0 || result.HasFormatDiff {
+					attempt.outcome = verificationFailed
+				} else if record.Outcome == "known" || record.Before == nil {
+					attempt.outcome = verificationPassed
+				}
 			}
+			attempts = append(attempts, attempt)
 		}
-		return valid && found > 0 && found == len(record.Calls)
 	}
-	return false
+	return attempts
+}
+
+// 仅拆分没有副作用的独立读取。命令、补丁和控制调用仍使用原来的整批准入。
+func (e *explorationState) partialReadRejections(params []*sdk.CallToolParams, calls map[string]string, history []*state.ToolResult, extensionBudget int) map[string]string {
+	if e.Phase != phaseImplement || e.TaskType == "analysis" || e.Used < e.allowance() {
+		return nil
+	}
+	denied := make([]*sdk.CallToolParams, 0)
+	for _, param := range params {
+		if !isWorkspaceObservation(param.Name) && param.Name != string(config.ReadToolResultMCPToolName) {
+			return nil
+		}
+		if calls[param.Meta[toolCallIDMetaKey].(string)] == "investigation" {
+			denied = append(denied, param)
+		}
+	}
+	if len(denied) == 0 || len(denied) == len(params) {
+		return nil
+	}
+	reasons := make(map[string]string, len(denied))
+	for _, param := range denied {
+		reasons[param.Meta[toolCallIDMetaKey].(string)] = strings.TrimSpace(e.rejectedBatchHints([]*sdk.CallToolParams{param}, calls, history, extensionBudget))
+	}
+	return reasons
+}
+
+// 追加验证通过后才释放暂存交接，正常结算和崩溃恢复共用同一判断。
+func (e *explorationState) finishVerifiedFollowup(completed []*state.ToolResult) {
+	if e.VerifiedFollowup != nil && e.latestVerification(completed) == verificationPassed {
+		e.VerifiedFollowup = nil
+	}
 }
 
 // registerBatch 在工具执行前按批次用途结算探索额度。被拒批次没有执行记录可供退款。
@@ -503,22 +577,22 @@ func (e *explorationState) chargeModificationBatch() bool {
 }
 
 // admitExplorationBatch 先持久化批次记账，再单独持久化实施窗口扣减。
-func (r *BaseReactProcess[T]) admitExplorationBatch(durable *state.DurableState, budget *executionProgress, toolParams []*sdk.CallToolParams, batch int, batchPurpose string, batchCalls map[string]string) (bool, error) {
+func (r *BaseReactProcess[T]) admitExplorationBatch(durable *state.DurableState, budget *executionProgress, toolParams []*sdk.CallToolParams, batch int, batchPurpose string, batchCalls map[string]string, checkpoint func() error) (bool, error) {
 	e := budget.Exploration
 	if !e.registerBatch(batch, batchPurpose, batchCalls) {
-		e.Rejection += e.rejectedReadHints(toolParams, durable.ToolExecutions, r.maxTurn-budget.UsedTurns-2)
+		e.Rejection += e.rejectedBatchHints(toolParams, batchCalls, durable.ToolExecutions, r.maxTurn-budget.UsedTurns-2)
 		log.Printf("[INFO] [exploration budget] instance=%s purpose=%s admission=denied exploration=%d/%d modification_left=%d", durable.ExecutionID, batchPurpose, e.Used, e.allowance(), e.ModificationLeft)
 		r.publishRejectedToolBatch(durable.RunId, toolParams, e.Rejection)
-		if err := saveDecisionProgress(durable, budget, r.checkpoint); err != nil {
+		if err := saveDecisionProgress(durable, budget, checkpoint); err != nil {
 			return false, err
 		}
 		return false, nil
 	}
-	if err := saveDecisionProgress(durable, budget, r.checkpoint); err != nil {
+	if err := saveDecisionProgress(durable, budget, checkpoint); err != nil {
 		return false, err
 	}
 	if e.chargeModificationBatch() {
-		if err := saveDecisionProgress(durable, budget, r.checkpoint); err != nil {
+		if err := saveDecisionProgress(durable, budget, checkpoint); err != nil {
 			return false, err
 		}
 	}
@@ -532,7 +606,7 @@ func (r *BaseReactProcess[T]) checkpointExplorationBatch(durable *state.DurableS
 	record := &e.Accounting[len(e.Accounting)-1]
 	var completed []*state.ToolResult
 	for _, call := range durable.ToolExecutions {
-		if call.Batch != record.Batch {
+		if call.Batch != record.Batch || call.Status == filemcp.ToolCallRejectedStatus {
 			continue
 		}
 		if call.Status == "" {
@@ -574,6 +648,7 @@ func (r *BaseReactProcess[T]) settleExplorationBatch(durable *state.DurableState
 		e.confirmSessionModification(completed, record.After, record)
 	}
 	log.Printf("[INFO] [exploration budget] instance=%s exploration=%d/%d batch=%d since_batch=%d purpose=%s calls=%v outcome=%s confirmed=%t evidence=%v", durable.ExecutionID, e.Used, e.allowance(), record.Batch, record.SinceBatch, record.Purpose, record.Calls, record.Outcome, e.ModificationConfirmed, e.ModificationEvidence)
+	e.finishVerifiedFollowup(completed)
 	record.Applied = true
 	return saveDecisionProgress(durable, budget, r.checkpoint)
 }

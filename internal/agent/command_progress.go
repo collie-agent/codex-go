@@ -3,10 +3,14 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"strings"
 
 	state "github.com/collie-agent/codex-go/internal/context"
 	filemcp "github.com/collie-agent/codex-go/internal/mcp"
 )
+
+const passedVerificationPrefix = "passed-verification\x00"
 
 // Read retained native content, including command identity preserved by summaries.
 func commandResultPayload(call *state.ToolResult, output any) bool {
@@ -26,15 +30,34 @@ func commandResultPayload(call *state.ToolResult, output any) bool {
 
 func (g *fileProgressGuard) observeCommand(call *state.ToolResult) bool {
 	var out struct {
-		Evidence *filemcp.CommandEvidence `json:"command_evidence"`
+		Evidence      *filemcp.CommandEvidence `json:"command_evidence"`
+		ExitCode      *int                     `json:"exit_code"`
+		ErrorKind     string                   `json:"error_kind"`
+		HasFormatDiff bool                     `json:"has_format_diff"`
 	}
-	if !commandResultPayload(call, &out) || out.Evidence == nil || out.Evidence.WorkspaceVersion == "" {
+	if !commandResultPayload(call, &out) || out.Evidence == nil {
 		return true
 	}
-	key := toolInvocationKey(call.ToolName, call.Arguments) + "\x00" + out.Evidence.WorkspaceVersion + "\x00" + out.Evidence.Fingerprint
+	invocation := toolInvocationKey(call.ToolName, call.Arguments)
+	version := out.Evidence.WorkspaceVersion
+	key := invocation + "\x00" + version + "\x00" + out.Evidence.Fingerprint
+	if out.Evidence.Purpose == "verification" && call.Status == filemcp.ToolCallSuceessStatus &&
+		out.ExitCode != nil && *out.ExitCode == 0 && out.ErrorKind == "" && !out.HasFormatDiff {
+		// 同一项验证再次通过只确认了此前的结论，耗时等输出变化不算新进展。
+		// 快照未知时仍允许执行命令，只限制重复成功结果对停滞计数的影响。
+		key = passedVerificationPrefix + version + "\x00" + invocation
+	} else if version == "" {
+		return true
+	}
 	fresh := !g.commandCoverage[key]
 	g.commandCoverage[key] = true
 	return fresh
+}
+
+func (g *fileProgressGuard) resetUnversionedVerification() {
+	maps.DeleteFunc(g.commandCoverage, func(key string, _ bool) bool {
+		return strings.HasPrefix(key, passedVerificationPrefix+"\x00")
+	})
 }
 
 func isCommandProgressTool(name string) bool {

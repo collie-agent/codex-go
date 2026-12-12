@@ -8,6 +8,31 @@ import (
 	filemcp "github.com/collie-agent/codex-go/internal/mcp"
 )
 
+func TestPatchAllowsUnversionedVerificationAgain(t *testing.T) {
+	guard := newFileProgressGuard(FileProgressPolicy{})
+	durable := &state.DurableState{}
+	result, err := json.Marshal([]map[string]string{{
+		"text": `{"exit_code":0,"command_evidence":{"purpose":"verification","workspace_version":"","fingerprint":"first"}}`,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := &state.ToolResult{
+		ToolName: "exec", Arguments: `{"command":"go","args":["test","./..."]}`,
+		Status: filemcp.ToolCallSuceessStatus, Result: string(result),
+	}
+	if !guard.observeCommand(verify) || guard.observeCommand(verify) {
+		t.Fatal("only the first successful verification should count as new evidence")
+	}
+	patch := &state.ToolResult{ToolName: "apply_patch", Status: filemcp.ToolCallSuceessStatus}
+	if _, err := guard.observe(BatchEvidence{Completed: []*state.ToolResult{patch, verify}}, durable, 10); err != nil {
+		t.Fatal(err)
+	}
+	if !guard.observeCommand(verify) || guard.observeCommand(verify) {
+		t.Fatal("only the first successful verification after a patch should count as new evidence")
+	}
+}
+
 func TestSessionProgressAfterDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, errorKind string

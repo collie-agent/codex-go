@@ -54,6 +54,7 @@ func TestCommandPurposeRecognizesBuildAndTestInvocations(t *testing.T) {
 		{"go", []string{"build", "./..."}},
 		{"go", []string{"build", "-o", "bin/app", "./cmd/app"}},
 		{"go", []string{"test", "-run", "TestBuild", "./..."}},
+		{"go", []string{"test", "./...", "-skip", "^TestClipboard$", "-count=1"}},
 		{"tsc", []string{"-b"}},
 		{"npx", []string{"tsc", "--noEmit", "-p", "tsconfig.json"}},
 		{"npm", []string{"run", "build"}},
@@ -93,6 +94,28 @@ func TestCommandPurposeKeepsUnrecognizedBuildAndTestFormsAsInvestigation(t *test
 		t.Run(tc.command+" "+strings.Join(tc.args, " "), func(t *testing.T) {
 			if got := filemcp.CommandPurpose(tc.command, tc.args); got != "investigation" {
 				t.Fatalf("purpose=%s", got)
+			}
+		})
+	}
+}
+
+func TestCommandPurposeRecognizesBoundedGofmtModes(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-l", "internal/tui"}, "verification"},
+		{[]string{"-l", "a.go", "b.go"}, "verification"},
+		{[]string{"-w", "a.go"}, "modification"},
+		{[]string{"a.go"}, "investigation"},
+		{[]string{"-l"}, "investigation"},
+		{[]string{"-w", ""}, "investigation"},
+		{[]string{"-l", "-w", "a.go"}, "investigation"},
+		{[]string{"-l", "-cpuprofile", "profile", "a.go"}, "investigation"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			if got := filemcp.CommandPurpose("gofmt", tc.args); got != tc.want {
+				t.Fatalf("purpose=%q, want %q", got, tc.want)
 			}
 		})
 	}

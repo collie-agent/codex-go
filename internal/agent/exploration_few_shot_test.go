@@ -60,8 +60,11 @@ func TestExplorationFewShotProtocols(t *testing.T) {
 					if decision.Choice != []string{"implement", "extend", "unable", ""}[i] || decision.Basis == "" {
 						t.Fatalf("example %d: unexpected decision %+v", i+1, decision)
 					}
-					if i == 0 && (len(decision.TargetFiles) != 2 || decision.TargetFiles[0] != "internal/parser/parser.go" || decision.TargetFiles[1] != "internal/parser/parser_test.go") {
-						t.Fatalf("implementation target lost: %+v", decision)
+					if i == 0 && (decision.NextOperationType != "modification" || len(decision.TargetFiles) != 2 || decision.TargetFiles[0] != "internal/parser/parser.go" || decision.TargetFiles[1] != "internal/parser/parser_test.go") {
+						t.Fatalf("implementation operation or target lost: %+v", decision)
+					}
+					if i == 1 && (len(decision.InvestigationPaths) != 1 || decision.InvestigationPaths[0] != "widget_test.go") {
+						t.Fatalf("extension scope lost: %+v", decision)
 					}
 				}
 			})
@@ -74,13 +77,91 @@ func TestConfirmedModificationIncludesDecisionExamples(t *testing.T) {
 		Phase: phaseExploring, TaskType: "modification", ModificationConfirmed: true,
 		Policy: config.ExplorationBudget{InitialTurns: 1}, Used: 1,
 	}
-	ctx := state.NewReactContext(&state.DurableState{})
+	durable := &state.DurableState{ExecutionID: "test"}
+	ctx := state.NewReactContext(durable)
 	for _, schema := range []config.LLMOutputSchema{config.JsonLLMOutputSchema, config.LineProtocolLLMOutputSchema} {
 		for _, multiAgent := range []bool{false, true} {
-			request := e.decisionContext(ctx, schema, "test", multiAgent).ModelRequest()
+			request := e.decisionContext(ctx, schema, durable, multiAgent).ModelRequest()
 			if !request.AllowTools || !strings.Contains(request.TrailingContext, explorationFewShot(schema, multiAgent)) {
 				t.Errorf("%s multi=%t: verification request must allow tools and include decision examples", schema, multiAgent)
 			}
+		}
+	}
+}
+
+func TestDecisionPromptAfterVerification(t *testing.T) {
+	e := explorationState{
+		Phase: phaseExploring, TaskType: "modification", ModificationConfirmed: true,
+		Policy: config.ExplorationBudget{InitialTurns: 12, MaxExtensions: 2}, Used: 12,
+		ModificationEvidence: []modificationEvidence{{Batch: 23}},
+		Accounting: []explorationAccounting{
+			{Batch: 24, Purpose: "verification", Calls: map[string]string{"test": "verification"}, Outcome: "known"},
+		},
+	}
+	for _, tc := range []struct {
+		name, payload  string
+		failed, passed bool
+	}{
+		{name: "failed", payload: `{"exit_code":1}`, failed: true},
+		{name: "passed", payload: `{"exit_code":0}`, passed: true},
+		{name: "running", payload: `{"state":"running"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			durable := &state.DurableState{ToolExecutions: []*state.ToolResult{{
+				Batch: 24, ToolCallId: "test", ToolName: "exec", Status: "success",
+				Result: fmt.Sprintf(`[{"type":"text","text":%q}]`, tc.payload),
+			}}}
+			ctx := state.NewReactContext(durable)
+			prompt := e.decisionContext(ctx, config.LineProtocolLLMOutputSchema, durable, false).ModelRequest().TrailingContext
+			_, afterState, found := strings.Cut(prompt, "Exploration state:")
+			if !found || strings.Contains(afterState, "最近一次验证失败") != tc.failed {
+				t.Fatalf("unexpected verification guidance after state: %s", afterState)
+			}
+			if tc.failed && (!strings.Contains(afterState, "获批后再调用 read_file 或 grep") || !strings.Contains(afterState, "选择 implement")) {
+				t.Fatalf("missing next decision guidance: %s", afterState)
+			}
+			completion := "直接返回 completed，省略 exploration 和工具调用"
+			if strings.Contains(afterState, completion) != tc.passed {
+				t.Fatalf("unexpected completion guidance after state: %s", afterState)
+			}
+			if tc.passed && (!strings.Contains(afterState, "逐项核对用户要求的行为") || !strings.Contains(afterState, "单独提交 exploration.choice=extend，获批后再读取或搜索")) {
+				t.Fatalf("missing guidance for incomplete features after a passing check: %s", afterState)
+			}
+			pending := e
+			pending.Pending = true
+			request := pending.decisionContext(ctx, config.LineProtocolLLMOutputSchema, durable, false).ModelRequest()
+			prompt = request.TrailingContext
+			if request.AllowTools || strings.Contains(prompt, completion) != tc.passed ||
+				!strings.Contains(prompt, "直接返回 failed") || strings.Contains(prompt, "skip_next_operation") {
+				t.Fatalf("unexpected correction prompt: %s", prompt)
+			}
+		})
+	}
+}
+
+func TestDecisionPromptRetainsFailedFullSuiteAfterTargetPass(t *testing.T) {
+	e := explorationState{
+		Phase: phaseExploring, TaskType: "modification", ModificationConfirmed: true,
+		Policy: config.ExplorationBudget{InitialTurns: 1}, Used: 1,
+		ModificationEvidence: []modificationEvidence{{Batch: 2}},
+		Accounting: []explorationAccounting{
+			{Batch: 3, Purpose: "verification", Calls: map[string]string{"full": "verification"}, Outcome: "known"},
+			{Batch: 4, Purpose: "workspace_check", Calls: map[string]string{"target": "verification", "status": "workspace_check"}, Outcome: "known"},
+		},
+	}
+	full := `{"command":"go","args":["test","./..."]}`
+	target := `{"command":"go","args":["test",".","-run","^TestTarget$"]}`
+	durable := &state.DurableState{
+		CompletionCriteria: []string{"go test ./... must pass"},
+		ToolExecutions: []*state.ToolResult{
+			{Batch: 3, ToolCallId: "full", ToolName: "exec", Status: "success", Arguments: full, Result: `[{"type":"text","text":"{\"exit_code\":1}"}]`},
+			{Batch: 4, ToolCallId: "target", ToolName: "exec", Status: "success", Arguments: target, Result: `[{"type":"text","text":"{\"exit_code\":0}"}]`},
+		},
+	}
+	request := e.decisionContext(state.NewReactContext(durable), config.JsonLLMOutputSchema, durable, false).ModelRequest()
+	for _, expected := range []string{full + " — 失败", target + " — 通过", "若要求全量测试通过"} {
+		if !strings.Contains(request.TrailingContext, expected) {
+			t.Fatalf("model request missing scoped verification evidence %q", expected)
 		}
 	}
 }

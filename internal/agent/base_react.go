@@ -53,7 +53,7 @@ func newBaseReactProcess[T reactExecutionSchema](ctx context.Context, toolConfig
 }
 
 // newBaseReactProcessWithCommand connects to a separately built MCP server over stdio.
-func newBaseReactProcessWithCommand[T reactExecutionSchema](ctx context.Context, command *exec.Cmd) (*BaseReactProcess[T], error) {
+func newBaseReactProcessWithCommand[T reactExecutionSchema](ctx context.Context, workspace string, command *exec.Cmd) (*BaseReactProcess[T], error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("agent context is required")
 	}
@@ -73,7 +73,13 @@ func newBaseReactProcessWithCommand[T reactExecutionSchema](ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("connect to MCP command: %w", err)
 	}
-	return &BaseReactProcess[T]{ctx: ctx, maxTurn: maxReactTurns, mcpClientSess: session}, nil
+	// Snapshot targets in the same workspace used by the external MCP server.
+	return &BaseReactProcess[T]{
+		ctx:           ctx,
+		maxTurn:       maxReactTurns,
+		toolConfig:    filemcp.Config{Workspace: workspace},
+		mcpClientSess: session,
+	}, nil
 }
 
 func connectBaseReactProcess[T reactExecutionSchema](ctx context.Context, toolConfig filemcp.Config, clientTransport, serverTransport mcpSdk.Transport) (*BaseReactProcess[T], error) {
@@ -181,7 +187,7 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 	}
 	for _, call := range durableState.ToolExecutions {
 		// 同批工具并行执行，读取可能早于写入；恢复时也不能复用这一批及更早的观察。
-		if isWorkspaceObservation(call.ToolName) && call.Batch <= lastWorkspaceChange {
+		if call.Status == filemcp.ToolCallRejectedStatus || (isWorkspaceObservation(call.ToolName) && call.Batch <= lastWorkspaceChange) {
 			continue
 		}
 		seenCalls[toolInvocationKey(call.ToolName, call.Arguments)] = call.ToolCallId
@@ -219,6 +225,10 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 		budget.Exploration = &explorationState{Policy: policy, Phase: phaseExploring, Used: budget.UsedTurns}
 	}
 	exploration := budget.Exploration
+	if len(exploration.ExtensionPaths) > 0 && exploration.ExtensionDirectories == nil {
+		// 旧检查点只保存路径，恢复时补齐目录类型，保留原有探索额度。
+		exploration.ExtensionDirectories = extensionDirectories(r.toolConfig.Workspace, exploration.ExtensionPaths)
+	}
 	log.Printf("[INFO] [exploration budget] instance=%s restore=%t legacy_exploration=%t initial_turns=%d extension_turns=%d max_extensions=%d decision_retries=%d modification_window_turns=%d task_type=%s phase=%s exploration=%d/%d extensions=%d invalid=%d modification_left=%d remaining_total=%d rejection=%q", durableState.ExecutionID, len(durableState.ExecutionProgress) > 0 || len(durableState.ToolExecutions) > 0, legacyExploration, exploration.Policy.InitialTurns, exploration.Policy.ExtensionTurns, exploration.Policy.MaxExtensions, exploration.Policy.DecisionRetries, exploration.Policy.ModificationWindowTurns, exploration.TaskType, exploration.Phase, exploration.Used, exploration.allowance(), exploration.Extensions, exploration.Invalid, exploration.ModificationLeft, r.maxTurn-budget.UsedTurns, exploration.Rejection)
 	// 新 MCP 连接不继承旧进程身份；历史批次仍保留核验依据。
 	exploration.SessionPurposes = nil
@@ -267,12 +277,12 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 		for end < len(durableState.ToolExecutions) && durableState.ToolExecutions[end].Batch == durableState.ToolExecutions[start].Batch {
 			end++
 		}
-		batch := durableState.ToolExecutions[start:end]
+		batch := slices.DeleteFunc(slices.Clone(durableState.ToolExecutions[start:end]), func(call *fileContext.ToolResult) bool { return call.Status == filemcp.ToolCallRejectedStatus })
 		exploration.reconcile(batch)
 		if err := saveDecisionProgress(durableState, budget, r.checkpoint); err != nil {
 			return zero, nil, err
 		}
-		if batch[0].Batch > budget.ObservedThroughBatch { //resume时只处理未observe progress的批次tool execution
+		if len(batch) > 0 && batch[0].Batch > budget.ObservedThroughBatch { //resume时只处理未observe progress的批次tool execution
 			if err := observeProgress(BatchEvidence{Completed: batch}, r.maxTurn-budget.UsedTurns-1); err != nil {
 				return finish(err.Error())
 			}
@@ -288,6 +298,7 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 			batchOffset = call.Batch
 		}
 	}
+	retentionTurns := agentConfig.DiscoveryResultRetentionTurns()
 	for i := 1; i <= r.maxTurn; i++ {
 		if budget.Finalizing || budget.UsedTurns >= r.maxTurn-1 {
 			return finish("maximum decision budget exhausted")
@@ -295,8 +306,11 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 		if reason := exploration.stopReason(); reason != "" {
 			return finish(reason)
 		}
-		// 同轮纠错不推进过期边界；恢复时保留最近三批目录检索结果。
-		transient.minimumBatch = batchOffset + i - discoveryResultDecisionTurns
+		// 恢复时沿用原批次计数，同轮格式纠错不推进过期边界。
+		if retentionTurns >= 0 {
+			transient.minimumBatch = batchOffset + i - retentionTurns
+			transient.previousBatch = batchOffset + i - 1
+		}
 		explorationReserved := false
 		var result T
 		var toolParams []*mcpSdk.CallToolParams
@@ -309,7 +323,9 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 			var err error
 			compacted.corrections = worker.corrections
 			compacted.handoffTargets = nil
-			if exploration.awaitingTargetChange() && exploration.Handoff != nil {
+			if exploration.VerifiedFollowup != nil {
+				compacted.handoffTargets = exploration.VerifiedFollowup.TargetFiles
+			} else if exploration.awaitingTargetChange() && exploration.Handoff != nil {
 				compacted.handoffTargets = exploration.Handoff.TargetFiles
 			}
 			compacted.savedTools = durableState.ToolExecutions
@@ -318,7 +334,7 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 			} else if applied {
 				worker.inputTokens = 0 // 旧模型视图的 usage 不再用于触发压缩。
 			}
-			decisionContext := exploration.decisionContext(modelContext, agentConfig.LLMConfig.OutputSchema, durableState.ExecutionID, multiAgent)
+			decisionContext := exploration.decisionContext(modelContext, agentConfig.LLMConfig.OutputSchema, durableState, multiAgent)
 			if len(cachedDuplicates) > 0 {
 				// 缓存回传属于上一轮的协议响应，放在裁剪和压缩之后，且不写入实际执行历史。
 				request := decisionContext.ModelRequest()
@@ -393,9 +409,21 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 		// 本轮预扣的最后一个探索额度仍允许执行；下一轮才要求独立决策。
 		batchPurpose, batchCalls := exploration.batchPurpose(toolParams, durableState.ToolExecutions)
 		hasTools := len(toolParams) > 0
-		if exploration.needsDecision(value, hasTools, batchPurpose, explorationReserved) {
+		if next := exploration.VerifiedFollowup; next != nil && !exploration.Pending && value.Exploration == nil && batchPurpose == "modification" {
+			// 调查或只读检查不兑现实施承诺，混入调查的批次仍遵循原准入规则。
+			exploration.VerifiedFollowup = nil
+			if err := exploration.beginModification(next); err != nil {
+				return zero, nil, err
+			}
+			batchPurpose, batchCalls = exploration.batchPurpose(toolParams, durableState.ToolExecutions)
+		}
+		if exploration.needsDecision(value, hasTools, batchPurpose, explorationReserved, durableState.ToolExecutions) {
+			var investigationHint string
+			if value.Exploration == nil && hasTools && exploration.ModificationConfirmed && batchPurpose == "investigation" {
+				investigationHint = exploration.rejectedBatchHints(toolParams, batchCalls, durableState.ToolExecutions, r.maxTurn-budget.UsedTurns-2)
+			}
 			if value.Exploration == nil && exploration.allowVerificationRetry(batchPurpose, batchCalls) {
-				const reason = "验证与调查混在同一批，本批未执行。下一轮可单独重试一次验证；如仍需调查，请先单独提交 exploration.choice=extend。"
+				reason := "验证与调查混在同一批，本批未执行。下一轮可单独重试一次验证。" + investigationHint
 				r.publishRejectedToolBatch(durableState.RunId, toolParams, reason)
 				if err := saveDecisionProgress(durableState, budget, r.checkpoint); err != nil {
 					return zero, nil, err
@@ -411,7 +439,12 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 			} else {
 				log.Printf("[INFO] [exploration budget] instance=%s llm_result=%s", durableState.ExecutionID, response)
 			}
-			outcome := exploration.applyDecision(value.Exploration, hasTools, explorationReserved, r.maxTurn-budget.UsedTurns-1)
+			var outcome explorationDecisionOutcome
+			if investigationHint != "" {
+				outcome = exploration.requireCorrection(fmt.Errorf("探索额度已耗尽，调查批次未执行。%s", investigationHint))
+			} else {
+				outcome = exploration.applyDecision(value.Exploration, hasTools, explorationReserved, r.maxTurn-budget.UsedTurns-1, r.toolConfig.Workspace)
+			}
 			if outcome.correction != "" {
 				worker.corrections = append(worker.corrections, outcome.correction)
 			}
@@ -430,6 +463,18 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 			}
 			continue
 		}
+		if reason := exploration.extensionScopeRejection(r.toolConfig.Workspace, toolParams, batchCalls); reason != "" {
+			// 越界调用没有执行，退回预扣探索轮次，模型决策仍计入总额度。
+			exploration.refundNonInvestigation(explorationReserved, "rejected")
+			exploration.recordExtensionScopeRejection(reason)
+			r.publishRejectedToolBatch(durableState.RunId, toolParams, reason)
+			if err := saveDecisionProgress(durableState, budget, r.checkpoint); err != nil {
+				return zero, nil, err
+			}
+			log.Printf("[INFO] [exploration budget] instance=%s extension_scope=denied reason=%q", durableState.ExecutionID, reason)
+			worker.corrections = append(worker.corrections, reason)
+			continue
+		}
 		if exploration.refundNonInvestigation(explorationReserved, batchPurpose) {
 			if err := saveDecisionProgress(durableState, budget, r.checkpoint); err != nil {
 				return zero, nil, err
@@ -439,11 +484,15 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 			return finish("implementation handoff has no confirmed target modification")
 		}
 		if len(toolParams) == 0 && value.Status == CompletedReactStatus {
-			if exploration.ModificationConfirmed && len(exploration.Handoffs) == 0 && exploration.Used >= exploration.allowance() && !exploration.preHandoffVerified(durableState.ToolExecutions) {
+			if exploration.VerifiedFollowup != nil && exploration.latestVerification(durableState.ToolExecutions) == verificationFailed {
+				return finish("verification failed after confirmed target modification")
+			}
+			if exploration.ModificationConfirmed && len(exploration.Handoffs) == 0 && exploration.Used >= exploration.allowance() && exploration.latestVerification(durableState.ToolExecutions) != verificationPassed {
 				return finish("pre-handoff modification requires successful verification after latest change")
 			}
 		}
 		if len(toolParams) == 0 {
+			exploration.VerifiedFollowup = nil
 			validationErr := validate(result)
 			terminal := validationErr == nil
 			if value, ok := any(result).(ReactResult); ok && value.Status == FailedReactStatus {
@@ -468,7 +517,21 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 			}
 			return result, []AgentProcessorType{EndAgentType}, nil
 		}
-		admitted, err := r.admitExplorationBatch(durableState, budget, toolParams, batchOffset+i, batchPurpose, batchCalls)
+		originalCalls := toolParams
+		rejected := exploration.partialReadRejections(toolParams, batchCalls, durableState.ToolExecutions, r.maxTurn-budget.UsedTurns-2)
+		if len(rejected) > 0 {
+			toolParams = slices.DeleteFunc(slices.Clone(originalCalls), func(param *mcpSdk.CallToolParams) bool {
+				return rejected[param.Meta[toolCallIDMetaKey].(string)] != ""
+			})
+			// 只按真实放行的调用记账、扣减窗口和结算退款。
+			batchPurpose, batchCalls = exploration.batchPurpose(toolParams, durableState.ToolExecutions)
+		}
+		admissionCheckpoint := r.checkpoint
+		if len(rejected) > 0 {
+			// 部分准入时，扣费、拒绝终态及待执行项在工具启动前一起落盘。
+			admissionCheckpoint = nil
+		}
+		admitted, err := r.admitExplorationBatch(durableState, budget, toolParams, batchOffset+i, batchPurpose, batchCalls, admissionCheckpoint)
 		if err != nil {
 			return zero, nil, err
 		}
@@ -561,12 +624,18 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 			}
 			modificationBefore = snapshotModificationTargets(r.toolConfig.Workspace, targets)
 			exploration.Accounting[len(exploration.Accounting)-1].Before = modificationBefore
-			if err := saveDecisionProgress(durableState, budget, r.checkpoint); err != nil {
+			if err := saveDecisionProgress(durableState, budget, admissionCheckpoint); err != nil {
 				return zero, nil, err
 			}
 		}
-		if durableState.ExecutionID != "" {
-			for position, param := range toolParams {
+		var rejectedResults []*fileContext.ToolResult
+		if durableState.ExecutionID != "" || len(rejected) > 0 {
+			registered := toolParams
+			if len(rejected) > 0 {
+				// 部分放行的读取均使用实时定位或历史回读，不走重复调用缓存。
+				registered = originalCalls
+			}
+			for position, param := range registered {
 				args, err := json.Marshal(param.Arguments)
 				if err != nil {
 					return zero, nil, err
@@ -575,7 +644,18 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 				if raw, ok := param.Meta["raw_arguments"].(string); ok {
 					args = []byte(raw)
 				}
-				durableState.ToolExecutions = append(durableState.ToolExecutions, &fileContext.ToolResult{ToolCallId: id, ToolName: param.Name, Arguments: string(args), Batch: batchOffset + i, Position: position})
+				call := &fileContext.ToolResult{ToolCallId: id, ToolName: param.Name, Arguments: string(args), Batch: batchOffset + i, Position: position}
+				if reason := rejected[id]; reason != "" {
+					call.Status, call.Error = filemcp.ToolCallRejectedStatus, reason
+					rejectedResults = append(rejectedResults, call)
+				} else if durableState.ExecutionID == "" {
+					continue
+				}
+				if durableState.ExecutionID != "" {
+					durableState.ToolExecutions = append(durableState.ToolExecutions, call)
+				} else {
+					rc.AppendToolResult(call)
+				}
 			}
 		}
 		// 模型请求期间数据库也可能失效，必须在放行副作用前重新写 checkpoint。
@@ -583,6 +663,9 @@ func (r *BaseReactProcess[T]) run(agentConfig *config.AgentConfig, durableState 
 			if err := r.checkpoint(); err != nil {
 				return zero, nil, err
 			}
+		}
+		for _, call := range rejectedResults {
+			r.publishToolResult(durableState.RunId, call)
 		}
 		if control != nil {
 			next, handled, err := control(toolParams)

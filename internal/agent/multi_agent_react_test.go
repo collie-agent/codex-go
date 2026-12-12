@@ -114,7 +114,7 @@ func TestMultiAgentReactExecutesToolsThroughMCPCommand(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	process, err := NewMultiAgentReactProcessWithCommand(t.Context(), exec.CommandContext(t.Context(), binary, "--workspace", workspace))
+	process, err := NewMultiAgentReactProcessWithCommand(t.Context(), workspace, exec.CommandContext(t.Context(), binary, "--workspace", workspace))
 	if err != nil {
 		t.Fatal(err)
 	}

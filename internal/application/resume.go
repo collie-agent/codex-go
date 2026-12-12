@@ -218,7 +218,7 @@ func newOrchestrator(ctx context.Context, workspace string, opts Options) runOrc
 		if opts.MCPCommand == "" {
 			multi = agent.NewMultiAgentProcessorOrchestrator(ctx, filemcp.Config{Workspace: workspace, Timeout: opts.Timeout, RuntimeDirs: opts.RuntimeDirs, DiscoverHostCommands: opts.DiscoverHostCommands, ExecCommands: opts.ExecCommands, ExecGoProxy: opts.ExecGoProxy, ExecCaches: opts.ExecCaches, ExecNetwork: opts.ExecNetwork, ExecEnv: opts.ExecEnv})
 		} else {
-			args := []string{"--workspace", workspace, "--timeout", opts.Timeout.String()}
+			args := []string{"--timeout", opts.Timeout.String()}
 			args = append(args, config.ExecDependencyArgs(opts.ExecGoProxy, opts.ExecCaches)...)
 			if opts.ExecNetwork != "" {
 				args = append(args, "--exec-network", opts.ExecNetwork)
@@ -235,7 +235,7 @@ func newOrchestrator(ctx context.Context, workspace string, opts Options) runOrc
 			for _, dir := range opts.RuntimeDirs {
 				args = append(args, "--runtime-dir", dir)
 			}
-			multi = agent.NewMultiAgentProcessorOrchestratorWithCommand(ctx, opts.MCPCommand, args...)
+			multi = agent.NewMultiAgentProcessorOrchestratorWithCommand(ctx, workspace, opts.MCPCommand, args...)
 		}
 		multi.SetSkills(opts.Skills)
 		return multiAgentAdapter{multi}
@@ -244,7 +244,7 @@ func newOrchestrator(ctx context.Context, workspace string, opts Options) runOrc
 	if opts.MCPCommand == "" {
 		orchestrator = agent.NewProcessorOrchestrator(ctx, filemcp.Config{Workspace: workspace, Timeout: opts.Timeout, RuntimeDirs: opts.RuntimeDirs, DiscoverHostCommands: opts.DiscoverHostCommands, ExecCommands: opts.ExecCommands, ExecGoProxy: opts.ExecGoProxy, ExecCaches: opts.ExecCaches, ExecNetwork: opts.ExecNetwork, ExecEnv: opts.ExecEnv})
 	} else {
-		args := []string{"--workspace", workspace, "--timeout", opts.Timeout.String()}
+		args := []string{"--timeout", opts.Timeout.String()}
 		args = append(args, config.ExecDependencyArgs(opts.ExecGoProxy, opts.ExecCaches)...)
 		if opts.ExecNetwork != "" {
 			args = append(args, "--exec-network", opts.ExecNetwork)
@@ -261,7 +261,7 @@ func newOrchestrator(ctx context.Context, workspace string, opts Options) runOrc
 		for _, dir := range opts.RuntimeDirs {
 			args = append(args, "--runtime-dir", dir)
 		}
-		orchestrator = agent.NewProcessorOrchestratorWithCommand(ctx, opts.MCPCommand, args...)
+		orchestrator = agent.NewProcessorOrchestratorWithCommand(ctx, workspace, opts.MCPCommand, args...)
 	}
 	orchestrator.SetSkills(opts.Skills)
 	return orchestrator

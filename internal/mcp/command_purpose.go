@@ -12,6 +12,21 @@ func CommandPurpose(command string, args []string) string {
 	if command == "git" && workspaceStatusArgs(args) {
 		return "workspace_check"
 	}
+	if command == "gofmt" && len(args) >= 2 {
+		// Recognize a single explicit mode and file or directory operands.
+		// Extra options could turn a read-only check into a write.
+		for _, path := range args[1:] {
+			if path == "" || strings.HasPrefix(path, "-") {
+				return "investigation"
+			}
+		}
+		switch args[0] {
+		case "-l":
+			return "verification"
+		case "-w":
+			return "modification"
+		}
+	}
 	if command == "sed" && len(args) >= 3 && args[0] == "-i" && regexp.MustCompile(`^s/[^/\\]*/[^/\\]*/g?$`).MatchString(args[1]) {
 		for _, path := range args[2:] {
 			if strings.HasPrefix(path, "-") {
@@ -29,7 +44,7 @@ func CommandPurpose(command string, args []string) string {
 			flag, _, assigned := strings.Cut(arg, "=")
 			switch flag {
 			case "-v", "-race", "-short", "-cover", "-json", "-failfast", "-benchmem", "-fullpath":
-			case "-run", "-count", "-timeout", "-parallel", "-cpu", "-shuffle", "-bench", "-benchtime", "-coverprofile", "-covermode", "-coverpkg":
+			case "-run", "-skip", "-count", "-timeout", "-parallel", "-cpu", "-shuffle", "-bench", "-benchtime", "-coverprofile", "-covermode", "-coverpkg":
 				if !assigned {
 					i++
 					if i >= len(args) {

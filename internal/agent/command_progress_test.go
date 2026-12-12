@@ -19,6 +19,39 @@ import (
 )
 
 func TestReactRepeatedVerificationEntersBoundedRecovery(t *testing.T) {
+	t.Run("stable workspace snapshot", func(t *testing.T) {
+		testRepeatedVerification(t, t.TempDir(), `{"command":"python3","args":["-c","print('verified')"]}`)
+	})
+	t.Run("workspace too large to snapshot", func(t *testing.T) {
+		workspace := t.TempDir()
+		artifact, err := os.Create(filepath.Join(workspace, "large-artifact"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := artifact.Truncate(17 << 20); err != nil {
+			artifact.Close()
+			t.Fatal(err)
+		}
+		if err := artifact.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// As with go test's timing output, each successful run prints different bytes.
+		const source = `import unittest
+import uuid
+
+class Example(unittest.TestCase):
+    def test_example(self):
+        print(uuid.uuid4())
+`
+		if err := os.WriteFile(filepath.Join(workspace, "test_example.py"), []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+		testRepeatedVerification(t, workspace, `{"command":"python3","args":["-m","unittest"]}`)
+	})
+}
+
+func testRepeatedVerification(t *testing.T, workspace, arguments string) {
+	t.Helper()
 	turns, recoveries, summaries := 0, 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -39,10 +72,10 @@ func TestReactRepeatedVerificationEntersBoundedRecovery(t *testing.T) {
 			criteriaResponse(w, `{"status":"failed","answer":"test deadline"}`)
 			return
 		}
-		criteriaResponse(w, "", map[string]any{"type": "function_call", "id": fmt.Sprintf("fc_%d", turns), "call_id": fmt.Sprintf("call_%d", turns), "name": "exec", "arguments": `{"command":"python3","args":["-c","print('verified')"]}`})
+		criteriaResponse(w, "", map[string]any{"type": "function_call", "id": fmt.Sprintf("fc_%d", turns), "call_id": fmt.Sprintf("call_%d", turns), "name": "exec", "arguments": arguments})
 	}))
 	defer server.Close()
-	process, err := agent.NewReactProcess[agent.ReactResult](t.Context(), filemcp.Config{Workspace: t.TempDir()})
+	process, err := agent.NewReactProcess[agent.ReactResult](t.Context(), filemcp.Config{Workspace: workspace})
 	if err != nil {
 		t.Fatal(err)
 	}

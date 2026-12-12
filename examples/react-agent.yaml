@@ -16,6 +16,7 @@ redis:
 #   password_env: CODEX_REDIS_PASSWORD
 #   db: 0
 base:
+  discovery_result_retention_turns: 3 # glob 和 list_dir 结果的保留轮数，-1 表示不限轮数
   llm:
     # 留空 base_url 时默认使用 https://api.openai.com/v1。
     api_key_env: OPENAI_API_KEY

@@ -9,21 +9,24 @@ const (
 
 // ExplorationDecision 是独立阶段协议，不使用 completed 表示阶段切换。
 type ExplorationDecision struct {
-	TaskType       string   `json:"task_type" lineprotocol:"TASK_TYPE"`
-	Basis          string   `json:"basis" lineprotocol:"BASIS"`
-	Choice         string   `json:"choice" lineprotocol:"CHOICE"`
-	TargetFiles    []string `json:"target_files,omitempty" lineprotocol:"TARGET_FILES"`
-	Target         string   `json:"target" lineprotocol:"TARGET"`
-	Evidence       string   `json:"evidence" lineprotocol:"EVIDENCE"`
-	NextOperation  string   `json:"next_operation" lineprotocol:"NEXT_OPERATION"`
+	TaskType      string   `json:"task_type" lineprotocol:"TASK_TYPE"`
+	Basis         string   `json:"basis" lineprotocol:"BASIS"`
+	Choice        string   `json:"choice" lineprotocol:"CHOICE"`
+	TargetFiles   []string `json:"target_files,omitempty" lineprotocol:"TARGET_FILES"`
+	Target        string   `json:"target" lineprotocol:"TARGET"`
+	Evidence      string   `json:"evidence" lineprotocol:"EVIDENCE"`
+	NextOperation string   `json:"next_operation" lineprotocol:"NEXT_OPERATION"`
+	// NextOperationType 声明 implement 的首个操作用途，旧决策可省略。
+	NextOperationType string `json:"next_operation_type,omitempty" lineprotocol:"NEXT_OPERATION_TYPE"`
 	// SkipNextOperation 为 1 时表示无需执行下一步操作，避免使用字符串匹配检测否定语义。
-	SkipNextOperation int    `json:"skip_next_operation,omitempty" lineprotocol:"SKIP_NEXT_OPERATION"`
-	Gap               string `json:"gap" lineprotocol:"GAP"`
-	BlockingReason    string `json:"blocking_reason" lineprotocol:"BLOCKING_REASON"`
-	Investigation     string `json:"investigation" lineprotocol:"INVESTIGATION"`
-	ExitCondition     string `json:"exit_condition" lineprotocol:"EXIT_CONDITION"`
-	Reason            string `json:"reason" lineprotocol:"REASON"`
-	ExecutionState    string `json:"execution_state" lineprotocol:"EXECUTION_STATE"`
+	SkipNextOperation  int      `json:"skip_next_operation,omitempty" lineprotocol:"SKIP_NEXT_OPERATION"`
+	Gap                string   `json:"gap" lineprotocol:"GAP"`
+	BlockingReason     string   `json:"blocking_reason" lineprotocol:"BLOCKING_REASON"`
+	Investigation      string   `json:"investigation" lineprotocol:"INVESTIGATION"`
+	InvestigationPaths []string `json:"investigation_paths,omitempty" lineprotocol:"INVESTIGATION_PATHS"`
+	ExitCondition      string   `json:"exit_condition" lineprotocol:"EXIT_CONDITION"`
+	Reason             string   `json:"reason" lineprotocol:"REASON"`
+	ExecutionState     string   `json:"execution_state" lineprotocol:"EXECUTION_STATE"`
 }
 
 type ReactResult struct {

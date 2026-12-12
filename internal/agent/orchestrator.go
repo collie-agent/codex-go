@@ -46,9 +46,9 @@ func NewProcessorOrchestrator(ctx context.Context, toolConfig filemcp.Config) *P
 }
 
 // NewProcessorOrchestratorWithCommand 默认从 ReAct 开始，通过子进程连接 MCP。
-func NewProcessorOrchestratorWithCommand(ctx context.Context, command string, args ...string) *ProcessorOrchestrator {
-	o := NewProcessorOrchestrator(ctx, filemcp.Config{})
-	commandArgs := slices.Clone(args)
+func NewProcessorOrchestratorWithCommand(ctx context.Context, workspace, command string, args ...string) *ProcessorOrchestrator {
+	o := NewProcessorOrchestrator(ctx, filemcp.Config{Workspace: workspace})
+	commandArgs := append([]string{"--workspace", workspace}, args...)
 	// 每个 ReAct 节点创建独立命令，避免并发节点重复启动同一个 exec.Cmd。
 	o.mcpCommand = func() *exec.Cmd {
 		return exec.CommandContext(ctx, command, commandArgs...)
@@ -310,7 +310,7 @@ func (o *ProcessorOrchestrator) runProcessor(agentType AgentProcessorType, agent
 		var process *ReactProcess[ReactResult]
 		var err error
 		if o.mcpCommand != nil {
-			process, err = NewReactProcessWithCommand[ReactResult](o.ctx, o.mcpCommand())
+			process, err = NewReactProcessWithCommand[ReactResult](o.ctx, o.toolConfig.Workspace, o.mcpCommand())
 		} else {
 			process, err = NewReactProcess[ReactResult](o.ctx, o.toolConfig)
 		}

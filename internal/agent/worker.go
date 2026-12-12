@@ -89,6 +89,8 @@ func (w *Worker[T]) Run(modelContext fileContext.Contexter) (result T, text stri
 	}
 	var messages []provider.ToolMessage
 	var discoveryMessages []provider.ToolMessage
+	// 不限轮数时，按调用顺序重放工具历史。有限窗口内的目录检索仍紧邻最新状态。
+	prioritizeDiscovery := w.agentConfig.DiscoveryResultRetentionTurns() >= 0
 	for _, tr := range request.ToolResults {
 		content := tr.Result
 		if tr.Error != "" {
@@ -99,13 +101,14 @@ func (w *Worker[T]) Run(modelContext fileContext.Contexter) (result T, text stri
 			ChatCompletionToolMessageParam: *openai.ToolMessage(content, tr.ToolCallId).OfTool,
 			Name:                           tr.ToolName, Arguments: tr.Arguments,
 		}
-		// 目录检索紧邻最新状态；仅调整请求视图，保留各组顺序及调用/结果配对。
-		switch config.McpToolName(tr.ToolName) {
-		case config.GlobMCPToolName, config.ListDirMCPToolName:
-			discoveryMessages = append(discoveryMessages, message)
-		default:
-			messages = append(messages, message)
+		if prioritizeDiscovery {
+			switch config.McpToolName(tr.ToolName) {
+			case config.GlobMCPToolName, config.ListDirMCPToolName:
+				discoveryMessages = append(discoveryMessages, message)
+				continue
+			}
 		}
+		messages = append(messages, message)
 	}
 	messages = append(messages, discoveryMessages...)
 	result, toolCalls, assistantOutput, err := client.RunWithToolMessages(w.ctx, request.RunID, input, session, messages)

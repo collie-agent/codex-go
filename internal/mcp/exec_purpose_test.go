@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 func TestExecToolRetainsRuntimePurposeEvidence(t *testing.T) {
@@ -46,5 +47,15 @@ func TestExecSessionRetainsCommandPurposeThroughStop(t *testing.T) {
 	}
 	if stop.Purpose != "investigation" {
 		t.Fatalf("lost session purpose: %s", raw)
+	}
+}
+
+func TestExecSessionRetainsFormatDiffPastOutputCursor(t *testing.T) {
+	session := &execSession{formatCheck: true, changed: make(chan struct{}), started: time.Now()}
+	session.write(false, []byte("main.go\n"))
+	session.exited = true
+	result := buildSessionResult(session, session.cursor, time.Now())
+	if result.Stdout != "" || !result.HasFormatDiff || result.ExitCode == nil || *result.ExitCode != 0 {
+		t.Fatalf("format differences should survive poll cursor advancement: %+v", result)
 	}
 }

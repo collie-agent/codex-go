@@ -412,7 +412,7 @@ func TestMultiAgentWorkerExecutesToolsThroughMCPCommand(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	o := NewMultiAgentProcessorOrchestratorWithCommand(ctx, binary, "--workspace", workspace)
+	o := NewMultiAgentProcessorOrchestratorWithCommand(ctx, workspace, binary)
 	results, err := o.Run(cfg, &state.DurableState{RunId: "run", Goal: "inspect evidence", CompletionCriteria: []string{"task verified"}})
 	if err != nil || len(results) != 1 || results[0].Result.Answer != "inspection verified" {
 		t.Fatalf("results=%+v error=%v", results, err)

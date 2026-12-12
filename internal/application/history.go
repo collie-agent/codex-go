@@ -32,7 +32,7 @@ func interruptedHistory(ctx context.Context, store *database.RunStore, run datab
 				continue
 			}
 			copy := *call
-			if copy.Status != mcp.ToolCallSuceessStatus && copy.Status != mcp.ToolCallFailedStatus {
+			if copy.Status != mcp.ToolCallSuceessStatus && copy.Status != mcp.ToolCallFailedStatus && copy.Status != mcp.ToolCallRejectedStatus {
 				copy.Status = "outcome unknown"
 			}
 			item.Tools = append(item.Tools, &copy)

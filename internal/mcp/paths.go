@@ -47,9 +47,8 @@ func relativeWorkspacePath(root, target string) (string, error) {
 	return filepath.ToSlash(rel), nil
 }
 
-// resolveWorkspacePath enforces the workspace boundary. Missing components are
-// allowed only when preparing patch targets; links are resolved only for tools
-// whose contract permits reading their contained targets.
+// resolveWorkspacePath enforces the workspace boundary. Callers can permit
+// missing components or resolve links according to their tool's contract.
 func resolveWorkspacePath(workspace, path string, links symlinkPolicy, allowMissing bool) (string, string, error) {
 	if filepath.IsAbs(path) {
 		return "", "", fmt.Errorf("absolute paths are not allowed")
@@ -89,6 +88,25 @@ func resolveWorkspacePath(workspace, path string, links symlinkPolicy, allowMiss
 		}
 	}
 	return target, rel, nil
+}
+
+// ResolveInvestigationPath gives the exploration gate the same workspace-relative
+// target as the file tools. Missing paths without symlinks can still reach the
+// tool so it can report the missing file normally.
+func ResolveInvestigationPath(workspace, path string) (relative string, directory bool, err error) {
+	target, relative, err := resolveWorkspacePath(workspace, path, resolveSymlinks, false)
+	if os.IsNotExist(err) {
+		_, relative, err = resolveWorkspacePath(workspace, path, rejectSymlinks, true)
+		return relative, false, err
+	}
+	if err != nil {
+		return "", false, err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", false, err
+	}
+	return relative, info.IsDir(), nil
 }
 
 func isGitPath(path string) bool {

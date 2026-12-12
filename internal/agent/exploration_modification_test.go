@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +18,19 @@ import (
 )
 
 func TestReactHandoffAppliesRealPatchAndCompletes(t *testing.T) {
+	t.Run("in_process", func(t *testing.T) {
+		testReactHandoffAppliesRealPatchAndCompletes(t, "")
+	})
+	t.Run("external_mcp", func(t *testing.T) {
+		binary := filepath.Join(t.TempDir(), "codex-mcp")
+		if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../../cmd/mcp").CombinedOutput(); err != nil {
+			t.Fatalf("build MCP: %v\n%s", err, output)
+		}
+		testReactHandoffAppliesRealPatchAndCompletes(t, binary)
+	})
+}
+
+func testReactHandoffAppliesRealPatchAndCompletes(t *testing.T, mcpBinary string) {
 	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("old\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -61,7 +75,14 @@ func TestReactHandoffAppliesRealPatchAndCompletes(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	process, err := NewReactProcess[ReactResult](t.Context(), filemcp.Config{Workspace: workspace})
+	newProcess := func() (*ReactProcess[ReactResult], error) {
+		if mcpBinary != "" {
+			command := exec.CommandContext(t.Context(), mcpBinary, "--workspace", workspace, "--log-dir", t.TempDir())
+			return NewReactProcessWithCommand[ReactResult](t.Context(), workspace, command)
+		}
+		return NewReactProcess[ReactResult](t.Context(), filemcp.Config{Workspace: workspace})
+	}
+	process, err := newProcess()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +137,7 @@ func TestReactHandoffAppliesRealPatchAndCompletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls = 2 // 恢复后直接检查第一轮实施请求。
-	process, err = NewReactProcess[ReactResult](t.Context(), filemcp.Config{Workspace: workspace})
+	process, err = newProcess()
 	if err != nil {
 		t.Fatal(err)
 	}

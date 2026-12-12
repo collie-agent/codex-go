@@ -25,12 +25,13 @@ type CommandEvidence struct {
 }
 
 type execToolResult struct {
-	Evidence  *CommandEvidence `json:"command_evidence,omitempty"`
-	Stdout    string           `json:"stdout"`
-	Stderr    string           `json:"stderr"`
-	ExitCode  int              `json:"exit_code"`
-	ErrorKind string           `json:"error_kind,omitempty"`
-	Error     string           `json:"error,omitempty"`
+	Evidence      *CommandEvidence `json:"command_evidence,omitempty"`
+	Stdout        string           `json:"stdout"`
+	Stderr        string           `json:"stderr"`
+	ExitCode      int              `json:"exit_code"`
+	HasFormatDiff bool             `json:"has_format_diff,omitempty"`
+	ErrorKind     string           `json:"error_kind,omitempty"`
+	Error         string           `json:"error,omitempty"`
 }
 
 func registerExecTool(server *sdk.Server, workspace string, config Config) func() {
@@ -76,7 +77,11 @@ Entrypoint approval does not guarantee that a command, runtime, or dependency is
 		if err == nil {
 			result, err = executor.Execute(toolCtx, workspace, args.Command, args.Args)
 		}
-		out := execToolResult{Stdout: result.Stdout, Stderr: result.Stderr, ExitCode: result.ExitCode}
+		purpose := CommandPurpose(args.Command, args.Args)
+		out := execToolResult{
+			Stdout: result.Stdout, Stderr: result.Stderr, ExitCode: result.ExitCode,
+			HasFormatDiff: args.Command == "gofmt" && purpose == "verification" && result.Stdout != "",
+		}
 		if err != nil {
 			out.Error = strings.ToValidUTF8(err.Error(), "\uFFFD")
 			switch {
@@ -93,7 +98,7 @@ Entrypoint approval does not guarantee that a command, runtime, or dependency is
 		version := confirmedSearchVersion(before, searchSnapshot(toolCtx, workspace, ".", true, true, false))
 		// Hash the original result, before any model-generated summary can vary.
 		raw, _ := json.Marshal(out)
-		out.Evidence = &CommandEvidence{Purpose: CommandPurpose(args.Command, args.Args), WorkspaceVersion: version, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(raw))}
+		out.Evidence = &CommandEvidence{Purpose: purpose, WorkspaceVersion: version, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(raw))}
 		return execToolResponse(out)
 	})
 	return cleanup

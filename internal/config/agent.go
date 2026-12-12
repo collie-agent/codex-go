@@ -33,20 +33,29 @@ type yamlExplorationBudget struct {
 }
 
 type AgentConfig struct {
-	ExplorationBudget ExplorationBudget
-	Name              string
-	LogLevel          LogLevel
-	LogDir            string
-	Global            *GlobalConfig
-	LLMConfig         *LLMConfig
-	AllowTools        map[McpToolName]struct{}
-	SysPrompt         string
-	MultiAgent        *MultiAgentConfig
-	NextAgents        []string
+	discoveryResultRetentionTurns *int
+	ExplorationBudget             ExplorationBudget
+	Name                          string
+	LogLevel                      LogLevel
+	LogDir                        string
+	Global                        *GlobalConfig
+	LLMConfig                     *LLMConfig
+	AllowTools                    map[McpToolName]struct{}
+	SysPrompt                     string
+	MultiAgent                    *MultiAgentConfig
+	NextAgents                    []string
 
 	// configs stores independent resolved values so one processor cannot mutate another's settings.
 	configs           map[string]*AgentConfig
 	agentInstructions []AgentInstruction
+}
+
+// DiscoveryResultRetentionTurns 将缺省值与显式配置的零轮区分开。
+func (c *AgentConfig) DiscoveryResultRetentionTurns() int {
+	if c.discoveryResultRetentionTurns == nil {
+		return 3
+	}
+	return *c.discoveryResultRetentionTurns
 }
 
 type AgentInstruction struct {
@@ -88,6 +97,7 @@ func cloneAgentConfig(c *AgentConfig) *AgentConfig {
 	}
 	clone := &AgentConfig{NextAgents: append([]string(nil), c.NextAgents...), MultiAgent: c.MultiAgent, Name: c.Name, LogDir: c.LogDir, LogLevel: c.LogLevel, SysPrompt: c.SysPrompt, LLMConfig: nil, AllowTools: make(map[McpToolName]struct{}, len(c.AllowTools))}
 	// 全局设置由整个运行共享，不参与 agent 独立配置的复制与覆盖。
+	clone.discoveryResultRetentionTurns = c.discoveryResultRetentionTurns
 	clone.ExplorationBudget = c.ExplorationBudget
 	clone.Global = c.Global
 	clone.agentInstructions = slices.Clone(c.agentInstructions)
@@ -271,6 +281,13 @@ func resolveConfig(name string, raw yamlAgentSettings, base *AgentConfig) (*Agen
 	if raw.SysPrompt != nil {
 		prompt = *raw.SysPrompt
 	}
+	retention := raw.DiscoveryResultRetentionTurns
+	if retention == nil && base != nil {
+		retention = base.discoveryResultRetentionTurns
+	}
+	if retention != nil && *retention < -1 {
+		return nil, fmt.Errorf("%s.discovery_result_retention_turns must be -1 or non-negative", name)
+	}
 	policy := DefaultExplorationBudget()
 	if base != nil {
 		policy = base.ExplorationBudget
@@ -295,7 +312,7 @@ func resolveConfig(name string, raw yamlAgentSettings, base *AgentConfig) (*Agen
 	if policy.InitialTurns <= 0 || policy.DecisionRetries < 0 || policy.ExtensionTurns <= 0 || policy.MaxExtensions < 0 || policy.ModificationWindowTurns <= 0 {
 		return nil, fmt.Errorf("agents.%s: exploration_budget initial_turns, extension_turns and modification_window_turns must be positive; decision_retries and max_extensions must be non-negative", name)
 	}
-	return &AgentConfig{ExplorationBudget: policy, NextAgents: append([]string(nil), raw.NextAgents...), Name: name, LLMConfig: llm, AllowTools: tools, SysPrompt: prompt}, nil
+	return &AgentConfig{discoveryResultRetentionTurns: retention, ExplorationBudget: policy, NextAgents: append([]string(nil), raw.NextAgents...), Name: name, LLMConfig: llm, AllowTools: tools, SysPrompt: prompt}, nil
 }
 
 func resolveLLM(raw yamlLLMConfig) (*LLMConfig, error) {
@@ -362,12 +379,13 @@ type yamlAgentConfig struct {
 	Agents               map[string]*yamlAgentSettings `yaml:"agents"`
 }
 type yamlAgentSettings struct {
-	ExplorationBudget *yamlExplorationBudget `yaml:"exploration_budget"`
-	Instruction       *string                `yaml:"instruction"`
-	NextAgents        []string               `yaml:"next_agents"`
-	LLM               *yamlLLMConfig         `yaml:"llm"`
-	AllowTools        *[]string              `yaml:"allow_tools"`
-	SysPrompt         *string                `yaml:"sys_prompt"`
+	DiscoveryResultRetentionTurns *int                   `yaml:"discovery_result_retention_turns"`
+	ExplorationBudget             *yamlExplorationBudget `yaml:"exploration_budget"`
+	Instruction                   *string                `yaml:"instruction"`
+	NextAgents                    []string               `yaml:"next_agents"`
+	LLM                           *yamlLLMConfig         `yaml:"llm"`
+	AllowTools                    *[]string              `yaml:"allow_tools"`
+	SysPrompt                     *string                `yaml:"sys_prompt"`
 }
 type yamlLLMConfig struct {
 	ReasoningEffort string `yaml:"reasoning_effort"`

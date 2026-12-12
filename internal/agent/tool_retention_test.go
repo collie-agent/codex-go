@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/collie-agent/codex-go/internal/config"
@@ -15,6 +16,23 @@ import (
 )
 
 func TestReactExpiresDiscoveryResultsAndRetainsOtherToolHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings string
+		visibleTurns   int
+	}{
+		{"default", "", 3},
+		{"one", "  discovery_result_retention_turns: 1\n", 1},
+		{"zero", "  discovery_result_retention_turns: 0\n", 0},
+		{"unlimited", "  discovery_result_retention_turns: -1\n", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testDiscoveryResultRetention(t, tc.settings, tc.visibleTurns)
+		})
+	}
+}
+
+func testDiscoveryResultRetention(t *testing.T, settings string, visibleTurns int) {
+	t.Helper()
 	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "sample.txt"), []byte("first\nsecond\nthird\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -32,46 +50,33 @@ func TestReactExpiresDiscoveryResultsAndRetainsOtherToolHistory(t *testing.T) {
 		if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
 			t.Error(err)
 		}
-		for _, id := range []string{"discovery_glob", "discovery_list_dir"} {
-			calls, outputs := 0, 0
-			for _, item := range request.Input {
-				if item.CallID == id {
-					switch item.Type {
-					case "function_call":
-						calls++
-					case "function_call_output":
-						outputs++
-						if item.Output == "" {
-							t.Error("empty discovery result")
-						}
-					}
-				}
+		var order, wantOrder []string
+		for _, item := range request.Input {
+			if item.CallID != "" {
+				order = append(order, item.Type+":"+item.CallID)
 			}
-			want := 0
-			if turn >= 2 && turn <= 4 {
-				want = 1
-			}
-			if calls != want || outputs != want {
-				t.Errorf("turn %d: %s call/result counts = %d/%d, want %d/%d", turn, id, calls, outputs, want, want)
+			if item.Type == "function_call_output" && (item.CallID == "discovery_glob" || item.CallID == "discovery_list_dir") && item.Output == "" {
+				t.Errorf("turn %d: empty discovery result for %s", turn, item.CallID)
 			}
 		}
-		// 非目录检索工具的调用及结果持续保留在模型视图。
+		addPair := func(id string) {
+			wantOrder = append(wantOrder, "function_call:"+id, "function_call_output:"+id)
+		}
+		addDiscovery := func() {
+			addPair("discovery_glob")
+			addPair("discovery_list_dir")
+		}
+		if turn >= 2 && visibleTurns == -1 {
+			addDiscovery()
+		}
 		for readTurn := 2; readTurn < turn; readTurn++ {
-			id := fmt.Sprintf("read_%d", readTurn)
-			calls, outputs := 0, 0
-			for _, item := range request.Input {
-				if item.CallID == id {
-					switch item.Type {
-					case "function_call":
-						calls++
-					case "function_call_output":
-						outputs++
-					}
-				}
-			}
-			if calls != 1 || outputs != 1 {
-				t.Errorf("turn %d: %s call/result counts = %d/%d, want 1/1", turn, id, calls, outputs)
-			}
+			addPair(fmt.Sprintf("read_%d", readTurn))
+		}
+		if turn >= 2 && visibleTurns >= 0 && turn <= 1+visibleTurns {
+			addDiscovery()
+		}
+		if !slices.Equal(order, wantOrder) {
+			t.Errorf("turn %d: tool message order = %v, want %v", turn, order, wantOrder)
 		}
 		call := func(id, name, args string) any {
 			return map[string]any{"type": "function_call", "id": "fc_" + id, "call_id": id, "name": name, "arguments": args}
@@ -93,9 +98,14 @@ func TestReactExpiresDiscoveryResultsAndRetainsOtherToolHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.AgentConfig{
-		LLMConfig:  &config.LLMConfig{BaseUrl: server.URL, ApiKey: "test", Model: "test", OutputSchema: config.JsonLLMOutputSchema},
-		AllowTools: map[config.McpToolName]struct{}{config.GlobMCPToolName: {}, config.ListDirMCPToolName: {}, config.ReadFileMCPToolName: {}},
+	path := filepath.Join(t.TempDir(), "agent.yaml")
+	data := "name: react\nbase:\n" + settings + "  allow_tools: [glob, list_dir, read_file]\n  llm:\n    base_url: " + server.URL + "\n    api_key: test\n    model: test\n    output_schema: json_llm_output\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadAgentConfig(path)
+	if err != nil {
+		t.Fatal(err)
 	}
 	durable := &fileContext.DurableState{CompletionCriteria: []string{"original task verified"}, RunId: "retention", Goal: "inspect workspace"}
 	registered := false

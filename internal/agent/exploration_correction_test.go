@@ -95,16 +95,19 @@ func TestReactImplementationExtensionDoesNotRefreshWindow(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("package old\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(workspace, "caller.go"), []byte("package old\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	policy := config.DefaultExplorationBudget()
 	policy.InitialTurns = 1
 	policy.ExtensionTurns = 1
 	policy.MaxExtensions = 1
-	extend := []any{observationMessage(`{"exploration":{"choice":"extend","gap":"missing caller contract","blocking_reason":"need contract before patch","investigation":"read main.go","exit_condition":"contract known"}}`)}
+	extend := []any{observationMessage(`{"exploration":{"choice":"extend","gap":"missing caller contract","blocking_reason":"need contract before patch","investigation":"read caller.go","investigation_paths":["caller.go"],"exit_condition":"contract known"}}`)}
 	durable, err := runCommandExploration(t, workspace, [][]any{
 		modificationTool("read", "read_file", map[string]any{"path": "main.go"}), modificationHandoff(),
 		modificationTool("denied", "exec", map[string]any{"command": "rg", "args": []string{"package", "main.go"}}),
 		extend,
-		modificationTool("allowed", "exec", map[string]any{"command": "rg", "args": []string{"package", "main.go"}}),
+		modificationTool("allowed", "read_file", map[string]string{"path": "caller.go"}),
 		extend,
 		modificationTool("still-denied", "exec", map[string]any{"command": "rg", "args": []string{"old", "main.go"}}),
 		{observationMessage(`{"exploration":{"choice":"unable","reason":"caller contract unresolved","execution_state":"source read"}}`)},
@@ -126,7 +129,7 @@ func TestReactImplementationExtensionDoesNotRefreshWindow(t *testing.T) {
 func TestReactImplementationRejectedDecisionsShareWindow(t *testing.T) {
 	for _, decision := range []string{
 		`{"exploration":{"choice":"extend","gap":"caller contract"}}`,
-		`{"exploration":{"choice":"extend","gap":"caller contract","blocking_reason":"unsafe patch","investigation":"read caller","exit_condition":"contract known"}}`,
+		`{"exploration":{"choice":"extend","gap":"caller contract","blocking_reason":"unsafe patch","investigation":"read caller","investigation_paths":["main.go"],"exit_condition":"contract known"}}`,
 	} {
 		t.Run(decision, func(t *testing.T) {
 			workspace := t.TempDir()
@@ -265,7 +268,7 @@ func TestReactRejectedInvestigationStillRefundsExecutedFailedPatch(t *testing.T)
 func TestReactMixedPhaseDecisionDoesNotEndCorrectionOrGrantExtension(t *testing.T) {
 	for _, decision := range []string{
 		`{"exploration":{"choice":"unable","reason":"missing contract","execution_state":"source read"}}`,
-		`{"exploration":{"choice":"extend","gap":"caller contract","blocking_reason":"unsafe patch","investigation":"read caller","exit_condition":"contract known"}}`,
+		`{"exploration":{"choice":"extend","gap":"caller contract","blocking_reason":"unsafe patch","investigation":"read caller","investigation_paths":["main.go"],"exit_condition":"contract known"}}`,
 	} {
 		t.Run(decision, func(t *testing.T) {
 			workspace := t.TempDir()
@@ -303,7 +306,7 @@ func TestReactImplementationExtensionRespectsRemainingTotalBudget(t *testing.T) 
 		t.Fatal(err)
 	}
 	requests := 0
-	outputs := [][]any{modificationTool("read", "read_file", map[string]any{"path": "main.go"}), modificationHandoff(), {observationMessage(`{"exploration":{"choice":"extend","gap":"caller contract","blocking_reason":"unsafe patch","investigation":"read caller","exit_condition":"contract known"}}`)}, modificationTool("denied", "exec", map[string]any{"command": "rg", "args": []string{"package", "main.go"}})}
+	outputs := [][]any{modificationTool("read", "read_file", map[string]any{"path": "main.go"}), modificationHandoff(), {observationMessage(`{"exploration":{"choice":"extend","gap":"caller contract","blocking_reason":"unsafe patch","investigation":"read caller","investigation_paths":["main.go"],"exit_condition":"contract known"}}`)}, modificationTool("denied", "exec", map[string]any{"command": "rg", "args": []string{"package", "main.go"}})}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct{ Input json.RawMessage }
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -348,6 +351,47 @@ func TestReactImplementationExtensionRespectsRemainingTotalBudget(t *testing.T) 
 	}
 }
 
+func TestReactCorrectsRejectedPostPatchInvestigationWithTerminalResult(t *testing.T) {
+	for _, tt := range []struct {
+		name, source, reply, wantError string
+		wantExit                       int
+	}{
+		{name: "verified completion", source: "package main", reply: `{"status":"completed","answer":"changed and verified"}`},
+		{name: "failed verification blocks completion", source: "package", reply: `{"status":"completed","answer":"changed and verified"}`, wantExit: 1, wantError: "exploration decision corrections exhausted"},
+		{name: "verification failure can be reported", source: "package", reply: `{"status":"failed","answer":"verification did not pass"}`, wantExit: 1, wantError: "verification did not pass"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("package old\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			policy := config.DefaultExplorationBudget()
+			policy.InitialTurns = 1
+			policy.DecisionRetries = 1
+			durable, err := runCommandExploration(t, workspace, [][]any{
+				modificationTool("read", "read_file", map[string]any{"path": "main.go"}), modificationHandoff(),
+				modificationTool("patch", "apply_patch", map[string]any{"patch": "--- main.go\n+++ main.go\n@@ -1 +1 @@\n-package old\n+" + tt.source + "\n"}),
+				modificationTool("verify", "exec", map[string]any{"command": "go", "args": []string{"test", "main.go"}}),
+				modificationTool("denied", "exec", map[string]any{"command": "git", "args": []string{"diff", "--stat"}}),
+				{observationMessage(tt.reply)},
+			}, policy)
+			if tt.wantError == "" && err != nil || tt.wantError != "" && (err == nil || !strings.Contains(err.Error(), tt.wantError)) {
+				t.Fatalf("err=%v, want %q", err, tt.wantError)
+			}
+			if len(durable.ToolExecutions) != 3 {
+				t.Fatalf("expected only read, patch and verify, got %d calls", len(durable.ToolExecutions))
+			}
+			verify := durable.ToolExecutions[2]
+			var result struct {
+				ExitCode *int `json:"exit_code"`
+			}
+			if verify.ToolCallId != "verify" || !commandResultPayload(verify, &result) || result.ExitCode == nil || *result.ExitCode != tt.wantExit {
+				t.Fatalf("expected verification with exit code %d, got %+v", tt.wantExit, verify)
+			}
+		})
+	}
+}
+
 func TestReactRejectedFollowupRetainsConfirmedProgress(t *testing.T) {
 	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("package old\n"), 0600); err != nil {
@@ -359,9 +403,7 @@ func TestReactRejectedFollowupRetainsConfirmedProgress(t *testing.T) {
 		modificationTool("read", "read_file", map[string]any{"path": "main.go"}), modificationHandoff(),
 		modificationTool("patch", "apply_patch", map[string]any{"patch": "--- main.go\n+++ main.go\n@@ -1 +1 @@\n-package old\n+package main\n"}), modificationHandoff(),
 	}
-	for i := 0; i < 3; i++ {
-		outputs = append(outputs, modificationTool(fmt.Sprintf("denied%d", i), "exec", map[string]any{"command": "rg", "args": []string{"package", "main.go"}, "purpose": "verification"}))
-	}
+	outputs = append(outputs, modificationTool("denied", "exec", map[string]any{"command": "rg", "args": []string{"package", "main.go"}, "purpose": "verification"}))
 	outputs = append(outputs, []any{observationMessage(`{"exploration":{"choice":"unable","reason":"followup blocked","execution_state":"first change confirmed"}}`)})
 	durable, err := runCommandExploration(t, workspace, outputs, policy)
 	if err == nil || !strings.Contains(err.Error(), "unable: followup blocked") {
@@ -378,11 +420,39 @@ func TestReactRejectedFollowupRetainsConfirmedProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(filepath.Join(workspace, "main.go"))
-	if err != nil || string(content) != "package main\n" || len(durable.ToolExecutions) != 2 || saved.Exploration.Used != 1 || saved.Exploration.ModificationLeft != 3 || saved.Exploration.ModificationConfirmed || len(saved.Exploration.ModificationEvidence) != 1 {
+	if err != nil || string(content) != "package main\n" || len(durable.ToolExecutions) != 2 || saved.Exploration.Used != 1 || saved.Exploration.ModificationLeft != 0 || !saved.Exploration.ModificationConfirmed || len(saved.Exploration.ModificationEvidence) != 1 {
 		t.Fatalf("content=%q err=%v state=%s tools=%+v", content, err, durable.ExecutionProgress, durable.ToolExecutions)
 	}
 	evidence := saved.Exploration.ModificationEvidence[0]
 	if evidence.Path != "main.go" || evidence.Before == "" || evidence.After == "" || evidence.Before == evidence.After {
 		t.Fatalf("lost confirmed progress: %+v", evidence)
+	}
+}
+
+func TestReactMixedFollowupDecisionDoesNotOpenModificationWindow(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("package old\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	policy := config.DefaultExplorationBudget()
+	policy.InitialTurns = 1
+	mixed := append(modificationTool("mixed-read", "read_file", map[string]string{"path": "main.go"}), modificationHandoff()...)
+	durable, err := runCommandExploration(t, workspace, [][]any{
+		modificationTool("inspect", "read_file", map[string]string{"path": "main.go"}),
+		modificationHandoff(),
+		modificationTool("patch", "apply_patch", map[string]string{"patch": "--- main.go\n+++ main.go\n@@ -1 +1 @@\n-package old\n+package main\n"}),
+		mixed,
+		{observationMessage(`{"exploration":{"choice":"unable","reason":"more investigation needed","execution_state":"first change confirmed"}}`)},
+	}, policy)
+	if err == nil || !strings.Contains(err.Error(), "unable: more investigation needed") {
+		t.Fatalf("err=%v", err)
+	}
+	var progress executionProgress
+	if err := json.Unmarshal(durable.ExecutionProgress, &progress); err != nil {
+		t.Fatal(err)
+	}
+	e := progress.Exploration
+	if len(e.Handoffs) != 1 || !e.ModificationConfirmed || e.ModificationLeft != 0 || len(durable.ToolExecutions) != 2 {
+		t.Fatalf("mixed phase decision changed the confirmed implementation: %+v", e)
 	}
 }

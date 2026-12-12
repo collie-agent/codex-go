@@ -28,8 +28,8 @@ func NewMultiAgentReactProcess(ctx context.Context, toolConfig filemcp.Config) (
 }
 
 // NewMultiAgentReactProcessWithCommand connects one agent to an MCP server over stdio.
-func NewMultiAgentReactProcessWithCommand(ctx context.Context, command *exec.Cmd) (*MultiAgentReactProcess, error) {
-	base, err := newBaseReactProcessWithCommand[MultiAgentResult](ctx, command)
+func NewMultiAgentReactProcessWithCommand(ctx context.Context, workspace string, command *exec.Cmd) (*MultiAgentReactProcess, error) {
+	base, err := newBaseReactProcessWithCommand[MultiAgentResult](ctx, workspace, command)
 	if err != nil {
 		return nil, err
 	}
