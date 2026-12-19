@@ -12,6 +12,7 @@ import (
 	"github.com/collie-agent/codex-go/internal/config"
 	state "github.com/collie-agent/codex-go/internal/context"
 	filemcp "github.com/collie-agent/codex-go/internal/mcp"
+	"github.com/collie-agent/codex-go/internal/testutil"
 )
 
 // The script crosses the model API boundary; tools and scheduling remain real.
@@ -19,7 +20,7 @@ func implementationScript() [][]any {
 	return [][]any{
 		modificationTool("read", "read_file", map[string]any{"path": "main.go"}),
 		{observationMessage(`{"exploration":{"task_type":"modification","basis":"fix requested","choice":"implement","target_files":["main.go"],"target":"use package main","evidence":"source declares old","next_operation":"replace package"}}`)},
-		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": []string{"-i", "s/package old/package main/", "main.go"}}),
+		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": testutil.SedInPlace("s/package old/package main/", "main.go")}),
 		modificationTool("test", "exec", map[string]any{"command": "go", "args": []string{"test", "main.go"}}),
 		{observationMessage(`{"status":"completed","answer":"changed and verified","Observation":["package corrected"],"CompletionEvidence":["go test main.go passed"]}`)},
 	}

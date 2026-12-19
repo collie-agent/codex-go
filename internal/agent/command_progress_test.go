@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +90,9 @@ func testRepeatedVerification(t *testing.T, workspace, arguments string) {
 }
 
 func TestReactSessionTimeoutEntersBoundedRecovery(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS does not offer process sessions")
+	}
 	for _, output := range []bool{false, true} {
 		t.Run(fmt.Sprint(output), func(t *testing.T) {
 			turns, summaries, recoveries := 0, 0, 0
@@ -261,6 +265,9 @@ func TestReactRepeatedFailedVerificationEntersBoundedRecovery(t *testing.T) {
 }
 
 func TestReactSessionAllowsEmptyWaitsAndCursorProgress(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS does not offer process sessions")
+	}
 	turns := 0
 	sessionID := ""
 	cursor := float64(0)

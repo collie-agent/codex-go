@@ -6,12 +6,27 @@ import (
 	"reflect"
 	"sort"
 
+	state "github.com/collie-agent/codex-go/internal/context"
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
+// 按协议类型约束枚举，兼容嵌套的多代理结果，避免影响其他同名字段。
+var outputSchemaOptions = jsonschema.ForOptions{
+	TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+		reflect.TypeFor[state.ExplorationTaskType](): {
+			Type: "string", Enum: []any{"", state.TaskAnalysis, state.TaskModification},
+			Description: "首次分类必须指定任务类型，沿用已确认的分类时可填空字符串。",
+		},
+		reflect.TypeFor[state.ExplorationChoice](): {
+			Type: "string", Enum: []any{"", state.ChoiceImplement, state.ChoiceExtend, state.ChoiceUnable},
+			Description: "仅做任务分类时填空字符串。完成任务使用外层 status。",
+		},
+	},
+}
+
 func (*JsonOutput[T]) schema() (map[string]any, error) {
 	// T 是解析目标的指针类型；根节点必须是 object，不能因目标指针而允许 null。
-	schema, err := jsonschema.ForType(indirectType(reflect.TypeFor[T]()), nil)
+	schema, err := jsonschema.ForType(indirectType(reflect.TypeFor[T]()), &outputSchemaOptions)
 	if err != nil {
 		return nil, err
 	}

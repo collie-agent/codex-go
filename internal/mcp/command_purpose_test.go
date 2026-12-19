@@ -120,3 +120,20 @@ func TestCommandPurposeRecognizesBoundedGofmtModes(t *testing.T) {
 		})
 	}
 }
+
+func TestCommandPurposeSedBackupSuffix(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-i", "s/old/new/", "main.go"}, "modification"},
+		{[]string{"-i", "", "s/old/new/", "main.go"}, "modification"},
+		{[]string{"-i", "", "s/old/new/"}, "investigation"},
+		{[]string{"-i", "", "s/old/new/", "-n"}, "investigation"},
+		{[]string{"-i", "", "-f", "script", "main.go"}, "investigation"},
+	} {
+		if got := filemcp.CommandPurpose("sed", tc.args); got != tc.want {
+			t.Errorf("sed %q: got %s, want %s", tc.args, got, tc.want)
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/collie-agent/codex-go/internal/config"
 	state "github.com/collie-agent/codex-go/internal/context"
+	"github.com/collie-agent/codex-go/internal/testutil"
 )
 
 func TestReactFollowupModificationAfterFailedVerification(t *testing.T) {
@@ -22,11 +23,11 @@ func TestReactFollowupModificationAfterFailedVerification(t *testing.T) {
 	policy.InitialTurns = 1
 	durable, err := runCommandExploration(t, workspace, [][]any{
 		modificationHandoff(),
-		modificationTool("first-edit", "exec", map[string]any{"command": "sed", "args": []string{"-i", "s/package old/package main/", "main.go"}}),
+		modificationTool("first-edit", "exec", map[string]any{"command": "sed", "args": testutil.SedInPlace("s/package old/package main/", "main.go")}),
 		modificationTool("failing-test", "exec", map[string]any{"command": "go", "args": []string{"test", "main.go"}}),
 		modificationTool("investigate-failure", "read_file", map[string]string{"path": "main.go"}),
 		{observationMessage(`{"exploration":{"choice":"implement","target":"main.go: define value","target_files":["main.go"],"evidence":"go test reports undefined broken; source confirms initializer","next_operation":"replace broken with 1"}}`)},
-		modificationTool("second-edit", "exec", map[string]any{"command": "sed", "args": []string{"-i", "s/value = broken/value = 1/", "main.go"}}),
+		modificationTool("second-edit", "exec", map[string]any{"command": "sed", "args": testutil.SedInPlace("s/value = broken/value = 1/", "main.go")}),
 		modificationTool("passing-test", "exec", map[string]any{"command": "go", "args": []string{"test", "main.go"}}),
 		{observationMessage(`{"status":"completed","answer":"fixed and verified"}`)},
 	}, policy)

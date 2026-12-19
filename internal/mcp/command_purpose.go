@@ -27,9 +27,17 @@ func CommandPurpose(command string, args []string) string {
 			return "modification"
 		}
 	}
-	if command == "sed" && len(args) >= 3 && args[0] == "-i" && regexp.MustCompile(`^s/[^/\\]*/[^/\\]*/g?$`).MatchString(args[1]) {
-		for _, path := range args[2:] {
-			if strings.HasPrefix(path, "-") {
+	if command == "sed" && len(args) >= 3 && args[0] == "-i" {
+		// BSD sed takes a separate empty backup suffix. Keep argv unchanged.
+		operands := args[1:]
+		if operands[0] == "" {
+			operands = operands[1:]
+		}
+		if len(operands) < 2 || !regexp.MustCompile(`^s/[^/\\]*/[^/\\]*/g?$`).MatchString(operands[0]) {
+			return "investigation"
+		}
+		for _, path := range operands[1:] {
+			if path == "" || strings.HasPrefix(path, "-") {
 				return "investigation"
 			}
 		}

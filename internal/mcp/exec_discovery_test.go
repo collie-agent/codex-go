@@ -1,3 +1,5 @@
+//go:build linux
+
 package mcp_test
 
 import (
@@ -18,7 +20,8 @@ func TestCommandExecutorDiscoveryBoundary(t *testing.T) {
 	}{
 		{"enabled", true, false, []string{"poetry"}, true},
 		{"disabled", false, false, []string{"poetry"}, false},
-		{"defaults retained", true, false, []string{"python3"}, true},
+		{"defaults retained", true, false, nil, true},
+		{"explicit list replaces defaults", true, false, []string{"python3"}, false},
 		{"workspace executable", true, true, []string{"poetry"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

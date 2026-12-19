@@ -24,7 +24,7 @@ func TestReactExecObservationSwitch(t *testing.T) {
 	}{
 		{"default off", "", "exec", `{"command":"python3","args":["-c","print('exec-output-marker')"]}`, "exec-output-marker", false},
 		{"explicitly off", "observe: false\n", "exec", `{"command":"python3","args":["-c","print('exec-output-marker')"]}`, "exec-output-marker", false},
-		{"enabled", "observe: true\n", "exec", `{"command":"rg","args":["--version"]}`, "ripgrep", true},
+		{"enabled", "observe: true\n", "exec", `{"command":"git","args":["--version"]}`, "git version", true},
 		{"failed exec", "observe: true\n", "exec", `{"command":"python3","args":["-c","raise SystemExit(7)"]}`, `\"exit_code\":7`, true},
 		{"invalid exec arguments", "observe: true\n", "exec", `{"command":"git","args":"status"}`, "tool was not executed", false},
 		{"patch", "observe: true\n", "apply_patch", `{"patch":"--- /dev/null\n+++ output.txt\n@@ -0,0 +1 @@\n+patched\n"}`, "Applied patch to: output.txt", false},

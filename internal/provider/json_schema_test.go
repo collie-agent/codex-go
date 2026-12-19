@@ -4,7 +4,44 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	state "github.com/collie-agent/codex-go/internal/context"
 )
+
+func TestJSONOutputSchemaExplorationDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		generate func() (map[string]any, error)
+	}{
+		{"react", (&JsonOutput[*state.ReactResult]{}).schema},
+		{"multi_agent", (&JsonOutput[*state.MultiAgentResult]{}).schema},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema, err := tc.generate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			properties := schema["properties"].(map[string]any)
+			if tc.name == "multi_agent" {
+				properties = properties["result"].(map[string]any)["properties"].(map[string]any)
+			}
+			exploration := properties["exploration"].(map[string]any)
+			if !reflect.DeepEqual(exploration["type"], []any{"null", "object"}) {
+				t.Errorf("ordinary answers must allow exploration=null, got %v", exploration["type"])
+			}
+			fields := exploration["properties"].(map[string]any)
+			for field, want := range map[string][]any{
+				"task_type": {"", "analysis", "modification"},
+				"choice":    {"", "implement", "extend", "unable"},
+			} {
+				got := fields[field].(map[string]any)
+				if got["type"] != "string" || !reflect.DeepEqual(got["enum"], want) {
+					t.Errorf("exploration.%s = %v, want string enum %q", field, got, want)
+				}
+			}
+		})
+	}
+}
 
 func TestJSONOutputSchemaNestedOptionalFields(t *testing.T) {
 	type child struct {

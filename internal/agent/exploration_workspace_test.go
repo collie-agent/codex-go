@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/collie-agent/codex-go/internal/config"
+	"github.com/collie-agent/codex-go/internal/testutil"
 )
 
 func TestReactExhaustedExplorationChecksWorkspaceThenPatchesAndVerifies(t *testing.T) {
@@ -145,8 +146,8 @@ func TestReactWorkspaceMixedBatchPreservesInvestigationPriority(t *testing.T) {
 			policy.InitialTurns = allowance
 			batch := modificationTool("status", "exec", map[string]any{"command": "git", "args": []string{"status", "--short"}})
 			batch = append(batch, modificationTool("source", "exec", map[string]any{"command": "git", "args": []string{"diff", "--", "main.go"}})...)
-			batch = append(batch, modificationTool("search", "exec", map[string]any{"command": "rg", "args": []string{"package", "main.go"}})...)
-			batch = append(batch, modificationTool("edit", "exec", map[string]any{"command": "sed", "args": []string{"-i", "s/package old/package main/", "main.go"}})...)
+			batch = append(batch, modificationTool("search", "exec", map[string]any{"command": "grep", "args": []string{"package", "main.go"}})...)
+			batch = append(batch, modificationTool("edit", "exec", map[string]any{"command": "sed", "args": testutil.SedInPlace("s/package old/package main/", "main.go")})...)
 			batch = append(batch, modificationTool("verify", "exec", map[string]any{"command": "git", "args": []string{"status", "--porcelain"}})...)
 			if allowance == 1 {
 				batch = append(batch, modificationTool("test-in-rejected-batch", "exec", map[string]any{"command": "go", "args": []string{"test", "main.go"}})...)

@@ -23,7 +23,7 @@ type explorationState struct {
 	ModificationConfirmed    bool                                   //是否已确认目标文件发生实际变更。开始新一轮实施承诺时会重置
 	ModificationEvidence     []modificationEvidence                 //已确认的变更记录，包含文件路径、变更前后版本、工具批次及对应的实施承诺编号
 	Policy                   config.ExplorationBudget
-	TaskType                 string                      //任务分类。空字符串表示尚未分类，analysis 表示分析任务，modification 表示修改任务
+	TaskType                 state.ExplorationTaskType   //任务分类。空字符串表示尚未分类，analysis 表示分析任务，modification 表示修改任务
 	Phase                    explorationPhase            //当前阶段。exploring 表示探索，implement 表示正在履行实施承诺，unable 表示决定停止并说明无法继续的原因。
 	Used                     int                         //已消耗的探索额度
 	Invalid                  int                         //已计入决策纠错预算的无效尝试次数。超过 Policy.DecisionRetries 会触发停止
@@ -89,7 +89,7 @@ func (e *explorationState) decisionContext(modelContext state.Contexter, schema 
 		request.FinalUserMessage = fmt.Sprintf("已有确认的目标变更。需要追加验证时请直接调用验证工具。下一批实际修改才会开启新的修改窗口。若发现必须先读取或搜索源码，单独提交 exploration.choice=extend，获批后再调查。若要开始新一轮修改，请执行已登记的修改操作：%s", followup)
 	}
 	if e.Phase == phaseImplement {
-		if e.ModificationLeft > 0 && e.TaskType != "analysis" && e.Used >= e.allowance() {
+		if e.ModificationLeft > 0 && e.TaskType != state.TaskAnalysis && e.Used >= e.allowance() {
 			request.AdvertiseTool = func(name config.McpToolName) bool {
 				return isTargetLocationTool(name) || fixedExplorationPurpose(name) != "investigation"
 			}
@@ -184,7 +184,7 @@ const explorationInstructions = `# 探索预算与阶段决策
 
 - task_type：任务类型，modification 表示需要修改代码，analysis 表示仅需分析说明。
 - basis：任务分类的依据，说明用户目标为何需要或无需修改代码。
-- choice：阶段决策，implement 表示开始实施，extend 表示申请继续调查，unable 表示无法继续；仅做任务分类时可省略。
+- choice：阶段决策，implement 表示开始实施，extend 表示申请继续调查，unable 表示无法继续；仅做任务分类时，JSON 填空字符串，行协议可省略。
 - target_files：implement 的目标文件，使用工作区相对路径；JSON 中为字符串数组，行协议中单个文件的写法见示例。
 - target：implement 预期完成的具体修改，说明要改变的行为或逻辑。
 - evidence：支持实施决策或无需修改结论的具体观察证据，应来自实际查看的代码或调查结果。
@@ -242,7 +242,7 @@ REASON="必要的私有 schema 不可用，且不允许继续延期。"
 EXECUTION_STATE="已确认 schema 缺失且访问失败；未修改文件，也未运行迁移验证。"
 END EXPLORATION`},
 		{`### 示例 4：将纯分析目标归类为分析任务
-上下文：用户仅询问 Parse 如何处理空输入。阅读函数后已明确答案；用户未要求修改代码。`, `{"exploration":{"task_type":"analysis","basis":"目标是解释现有的空输入处理，可根据已查看的函数回答，无需修改代码。"}}`, `BEGIN EXPLORATION
+上下文：用户仅询问 Parse 如何处理空输入。阅读函数后已明确答案；用户未要求修改代码。`, `{"exploration":{"task_type":"analysis","choice":"","basis":"目标是解释现有的空输入处理，可根据已查看的函数回答，无需修改代码。"}}`, `BEGIN EXPLORATION
 TASK_TYPE="analysis"
 BASIS="目标是解释现有的空输入处理，可根据已查看的函数回答，无需修改代码。"
 END EXPLORATION`},

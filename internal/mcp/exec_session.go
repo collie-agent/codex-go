@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -167,6 +168,9 @@ func (r *execSessionRegistry) close() {
 // findSession locates a session for the given connection and ID, or returns
 // an error that callers can surface directly as a tool error.
 func (r *execSessionRegistry) findSession(connection *sdk.ServerSession, sessionID string) (*execSession, error) {
+	if r.startupErr != nil {
+		return nil, r.startupErr
+	}
 	owner := r.ownerFor(connection)
 	owner.mu.Lock()
 	s := owner.sessions[sessionID]
@@ -245,6 +249,9 @@ func buildSessionResult(s *execSession, cursor int64, waitStarted time.Time) ses
 }
 
 func registerExecSessionTools(server *sdk.Server, workspace string, cfg Config, executor *CommandExecutor, startupErr error) func() {
+	if runtime.GOOS == "darwin" {
+		startupErr = errors.New("process sessions are not supported on macOS")
+	}
 	network := cfg.ExecNetwork
 	if network == "" {
 		network = "none"

@@ -92,7 +92,7 @@ Status: ready-for-agent
 - 命令名必须精确匹配入口白名单，不接受可执行文件路径。
 - 仅自动暴露必要的系统运行目录；其他运行时目录由宿主配置显式加入并只读挂载，命令调用方不能扩大挂载范围。不自动挂载整个 HOME；显式加入目录的内容对 sandbox 内所有程序可读。
 - 清空继承环境，仅设置必要的 PATH、语言环境以及指向隔离目录的 HOME 和缓存目录；不继承 token、SSH agent 或代理配置。Workspace 内的敏感文件仍包含在完整读写授权内。
-- 非 Linux、bwrap 缺失、所需隔离不可用或 sandbox 创建失败均返回错误，绝不退回宿主执行；相关检查仅影响新增执行器。
+- Linux 后端缺少 bwrap、所需隔离不可用或 sandbox 创建失败均返回错误，绝不退回宿主执行；相关检查仅影响新增执行器。
 - 入口命令是否安装在调用时检查，不要求预先安装全部 11 个入口命令。
 - 默认超时 30 秒并支持 context 取消；超时、取消或入口命令退出后清理全部子进程，不支持跨调用存活的后台任务。
 - 非交互执行，stdin 关闭并呈现 EOF；分别完整返回 stdout、stderr 和退出码，不返回截断标记，不限制捕获或响应大小。
@@ -115,10 +115,10 @@ Status: ready-for-agent
 - MCP 默认注册 `exec`；Agent 通过 `allow_tools: [exec]` 显式允许调用，工具名配置接受 `exec`。
 - 接受必填字符串 `command` 和可省略的字符串数组 `args`（默认空数组）；拒绝 `null`、shell 字符串、可执行文件路径及 `cwd`、环境、挂载等额外参数。执行器保持现有入口白名单和 sandbox 边界。
 - Workspace 固定为启动时配置；宿主可通过 `Config.RuntimeDirs` 或可重复的 `--runtime-dir` 指定只读运行时目录，工具调用不能扩大挂载范围。三个 CLI 入口均支持该参数。
-- 返回 `stdout`、`stderr`、`exit_code`、`truncated`；普通非零退出仍为成功的工具调用。执行错误设置 MCP `isError`，另返回 `error_kind`（`parameter`、`sandbox_startup`、`timeout`、`canceled`）及 `error`，保留已有输出；未运行命令时 `exit_code=-1`。Schema 校验失败由 MCP SDK 返回工具错误。
+- 返回 `stdout`、`stderr`、`exit_code`、`truncated`；普通非零退出仍为成功的工具调用。执行错误设置 MCP `isError`，另返回 `error_kind`（`parameter`、`sandbox_startup`、`timeout`、`canceled`、`cleanup`）及 `error`，保留已有输出；未运行命令时 `exit_code=-1`。Schema 校验失败由 MCP SDK 返回工具错误。
 - 执行时限为服务端 `--timeout` 与内部 30 秒上限中的较短者，同时支持请求取消；不提供工具级超时参数。
 - exec 完整返回两路输出，结构化结果和 JSON 文本保持一致，不适用文件工具的 1 MiB 响应上限，不返回 `truncated` 字段。非法 UTF-8 字节在文本表示中替换为 U+FFFD。
-- Linux、bwrap、seccomp 或宿主运行时配置不可用时，仅 `exec` 返回启动错误；文件工具及 MCP 工具发现仍可用，绝不退回宿主执行。
+- 平台沙箱依赖或宿主运行时配置不可用时，仅 `exec` 返回启动错误；文件工具及 MCP 工具发现仍可用，绝不退回宿主执行。
 - 任务见 `issues/10-register-exec-mcp-tool.md`。
 
 ### 访谈记录
@@ -155,3 +155,21 @@ exec MCP 工具本身不截断输出。Agent 对超过约 8192 token 的 content
 - `--exec-network none|host` / YAML 顶层 `exec_network`：默认 none；host 允许整个命令进程树使用宿主网络。Unix socket 的 seccomp 限制不变。
 - 可重复的 `--exec-env NAME` / YAML 顶层 `exec_env: [NAME]`：只授权变量名，初始化时固定已设置的宿主值；其余宿主环境不透传，不允许覆盖执行器管理的环境变量。
 - 命令行显式设置优先；环境变量列表替换 YAML 列表。新建、恢复、consumer、进程内和外部 MCP 均传递策略；exec 工具参数不提供网络或环境覆盖。
+
+## macOS 命令沙箱（设计已确认）
+
+- 首期目标是通过 macOS 的 `sandbox-exec` 支持同步 `exec`。同步执行必须满足现有的资源访问和进程生命周期契约，包括 Workspace 读写、宿主资源按授权开放、默认禁网，以及命令退出、超时或取消时回收整棵进程树。所需隔离能力不可用时返回 `sandbox_startup`，拒绝执行。
+- macOS 首期开放同步 `exec`。`exec_start`、`exec_poll`、`exec_stop` 的开放取决于进程会话生命周期的独立验证，见 [ADR-0006](../../docs/adr/0006-execution-owned-process-sessions.md)。
+- 在真实 macOS 上验证正常退出、超时和请求取消三条路径均能回收整棵进程树，包括入口已退出但后台子进程仍在运行的情况。验证通过后才开放后端。原生方案无法满足清理契约时，macOS 上的 `exec` 继续返回 `sandbox_startup`。
+- 通过验收后按操作系统自动选择后端。macOS 使用系统的 `/usr/bin/sandbox-exec`。所需程序缺失或隔离初始化失败时，`exec` 返回 `sandbox_startup`，文件工具仍可用。
+- 首期支持受控 PATH、显式只读运行时目录和显式宿主环境变量授权。支持 `exec_network: host` 开放 IP 网络和系统 DNS 解析，其他命名 Unix socket 仍禁止连接。宿主命令自动发现和持久可写缓存各自通过验证后再开放。宿主显式使用未支持的策略时，`exec` 返回指出相关设置的启动错误。
+- 首期在 macOS 26.6.2 arm64 上验收。文档只列实际验证过的系统和架构。运行时仍检查沙箱能力，系统版本及二进制文件存在均不能代替该检查。
+- 命令已运行但无法确认整棵进程树已清理时，`exec` 返回 MCP 工具错误 `error_kind: cleanup`，保留已捕获的输出和已知退出码。
+- 有效 GOROOT 可按现有策略默认只读授权。外部 Go 模块缓存仅在宿主显式授权时只读使用。复用 `runtime_dirs` 显式授权宿主 Go 所报告的规范缓存目录，由执行器设置 `GOMODCACHE`。Go 代理固定为 `off`，显式设置其他代理值时返回指出 `exec_go_proxy` 的启动错误。
+- 决策背景见 [macOS 沙箱 ADR](../../docs/adr/0009-macos-command-sandbox-contract.md)。
+
+### 首期验收
+
+- 先在真实 macOS 上验证进程生命周期，再开放 MCP `exec`。验证正常退出、超时和取消后均无残留进程，包括入口退出时仍在运行的后台子进程。未证明该契约之前，macOS 上的 `exec` 返回 `sandbox_startup`。
+- 验证 Workspace 读写、外部用户数据访问限制、显式运行时目录只读、环境变量按授权传入、每次调用使用独立临时目录和 HOME、默认禁网及宿主本地服务访问限制。
+- 通过 MCP 验证普通非零退出与沙箱启动失败可区分，错误时保留已有输出，未支持的宿主配置在命令运行前报错。同步执行能力通过验收后，进程会话工具仍报告 macOS 暂不支持，文件工具可用。补跑 Linux 执行器回归测试。

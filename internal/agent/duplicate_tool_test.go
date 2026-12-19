@@ -14,6 +14,7 @@ import (
 	"github.com/collie-agent/codex-go/internal/config"
 	state "github.com/collie-agent/codex-go/internal/context"
 	filemcp "github.com/collie-agent/codex-go/internal/mcp"
+	"github.com/collie-agent/codex-go/internal/testutil"
 )
 
 func TestReactSkipsRepeatedToolCall(t *testing.T) {
@@ -170,10 +171,10 @@ func TestReactRepeatsExecAfterWorkspaceChange(t *testing.T) {
 		turns++
 		switch turns {
 		case 1, 3:
-			args, _ := json.Marshal(map[string]any{"command": "sed", "args": []string{"-i", "s/$/x/", "count"}})
+			args, _ := json.Marshal(map[string]any{"command": "sed", "args": testutil.SedInPlace("s/$/x/", "count")})
 			criteriaResponse(w, "", map[string]any{"type": "function_call", "id": fmt.Sprintf("fc_%d", turns), "call_id": fmt.Sprintf("call_%d", turns), "name": "exec", "arguments": string(args)})
 		case 2:
-			args, _ := json.Marshal(map[string]any{"command": "sed", "args": []string{"-i", "s/.*/10/", "count"}})
+			args, _ := json.Marshal(map[string]any{"command": "sed", "args": testutil.SedInPlace("s/.*/10/", "count")})
 			criteriaResponse(w, "", map[string]any{"type": "function_call", "id": "fc_repair", "call_id": "repair", "name": "exec", "arguments": string(args)})
 		default:
 			criteriaResponse(w, `{"status":"completed","answer":"done"}`)

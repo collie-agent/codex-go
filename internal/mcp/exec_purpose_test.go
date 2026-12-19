@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -24,6 +25,9 @@ func TestExecToolRetainsRuntimePurposeEvidence(t *testing.T) {
 }
 
 func TestExecSessionRetainsCommandPurposeThroughStop(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS does not offer process sessions")
+	}
 	session := execToolSession(t, Config{Workspace: t.TempDir()})
 	started := fileToolCall(t, session, "exec_start", map[string]any{"command": "python3", "args": []string{"-c", "print('test')"}})
 	raw, _ := json.Marshal(started.StructuredContent)

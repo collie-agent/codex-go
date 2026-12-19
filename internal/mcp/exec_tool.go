@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
+	"slices"
 	"strings"
 
 	mcpconfig "github.com/collie-agent/codex-go/internal/config"
@@ -39,14 +41,23 @@ func registerExecTool(server *sdk.Server, workspace string, config Config) func(
 	// sandbox makes only exec fail; existing file tools remain available.
 	executor, startupErr := NewCommandExecutorWithConfig(config)
 	cleanup := registerExecSessionTools(server, workspace, config, executor, startupErr)
+	registerSyncExecTool(server, workspace, config, executor.Execute, startupErr)
+	return cleanup
+}
+
+func registerSyncExecTool(server *sdk.Server, workspace string, config Config, execute func(context.Context, string, string, []string) (CommandResult, error), startupErr error) {
 	commands := execCommands(config.ExecCommands)
 	network := config.ExecNetwork
 	if network == "" {
 		network = "none"
 	}
+	platformNote := ""
+	if runtime.GOOS == "darwin" {
+		platformNote = "On macOS only synchronous exec is available. Process sessions, automatic host discovery and persistent writable caches are unsupported. Commands that require posix_spawn, setsid or setpgid may fail. "
+	}
 	sdk.AddTool(server, &sdk.Tool{
 		Name: string(mcpconfig.ExecMCPToolName), InputSchema: toolInputSchema[execToolArgs](),
-		Description: `Execute a command synchronously at the workspace root inside a fresh sandbox using the host-configured network and environment policy. Waits for exit and returns final output; it does not return a process session. For a server that you need to inspect and verify in later calls, use exec_start, exec_poll and exec_stop instead when those tools are enabled. Example arguments: {"command":"git","args":["status","--short"]}. command must be in the host-configured entrypoint whitelist; executable paths and shell strings are rejected. args is an optional JSON array of strings, never a quoted array or null.
+		Description: platformNote + `Execute a command synchronously at the workspace root inside a fresh sandbox using the host-configured network and environment policy. Waits for exit and returns final output; it does not return a process session. For a server that you need to inspect and verify in later calls, use exec_start, exec_poll and exec_stop instead when those tools are enabled. Example arguments: {"command":"git","args":["status","--short"]}. command must be in the host-configured entrypoint whitelist; executable paths and shell strings are rejected. args is an optional JSON array of strings, never a quoted array or null.
 
 Available commands (each example is a complete tool arguments object):
 - find: locate files and directories by path, name, or type. Example: {"command":"find","args":[".","-type","f","-name","*.go"]}. -type f selects files; -type d selects directories; -name matches a filename pattern. Pass patterns literally as individual args.
@@ -59,7 +70,7 @@ Available commands (each example is a complete tool arguments object):
 - poetry: run commands in a Python project environment or inspect its dependencies. Examples: {"command":"poetry","args":["run","pytest","-q"]}, {"command":"poetry","args":["show"]}. Requires an available Poetry runtime and dependencies; environments stored outside the workspace or authorized runtime directories are inaccessible, and network downloads require host network mode.
 - python / python3: execute Python code or workspace scripts with the selected installed interpreter. Examples: {"command":"python3","args":["-c","from pathlib import Path; print(Path('README.md').read_text())"]}, {"command":"python","args":["scripts/check.py"]}, {"command":"python3","args":["-m","unittest","discover"]}. -c takes source code as one argument; -m runs an installed module. python and python3 may refer to different versions or may be absent.
 - rg: search workspace contents with ripgrep. Examples: {"command":"rg","args":["-n","--glob","*.go","--","TODO","."]}, {"command":"rg","args":["--files","--glob","*.ts"]}. -n prints line numbers; --glob filters paths; -F uses literal patterns; --files lists files. Ignores hidden and ignored files by default; use --hidden or --no-ignore when needed. Exit code 1 means no matches.
-- sed: print selected lines or transform text. Examples: {"command":"sed","args":["-n","1,120p","README.md"]}, {"command":"sed","args":["-i","s/old/new/g","example.txt"]}. -n with a line range prints that range; -i edits the file in place. Script text is one argument, without shell quoting characters around it.
+- sed: print selected lines or transform text. Examples: {"command":"sed","args":["-n","1,120p","README.md"]}, {"command":"sed","args":["-i","s/old/new/g","example.txt"]} on Linux or {"command":"sed","args":["-i","","s/old/new/g","example.txt"]} on macOS. -n with a line range prints that range; -i edits the file in place. Script text is one argument, without shell quoting characters around it.
 - ts-node: execute a TypeScript workspace script using an installed ts-node/TypeScript runtime. Example: {"command":"ts-node","args":["scripts/check.ts"]}. --project tsconfig.json selects a TypeScript configuration; module behavior depends on the installed runtime and project configuration.
 - tsx: execute a TypeScript or JavaScript workspace script using an installed tsx runtime. Example: {"command":"tsx","args":["scripts/check.ts"]}. Pass script arguments after the script path. Avoid watch mode because execution is bounded and background tasks are not retained.
 
@@ -67,15 +78,21 @@ Git commits use user.name and user.email from the host ~/.gitconfig as author an
 
 Entrypoint approval does not guarantee that a command, runtime, or dependency is installed. Prefer read_file, list_dir, glob, grep, and apply_patch for ordinary file operations when those tools are available. Arguments are passed directly, so shell pipes, redirects, &&, environment-variable expansion, and wildcard expansion are not interpreted. Command-specific patterns such as find -name and rg --glob still work. The entrypoint allowlist does not restrict subcommands or child processes; interpreters and project scripts can launch children under the same sandbox boundary.
 
- No cwd, environment, runtime mount, or stdin overrides are accepted. Commands and their children can read and write the whole workspace, including .git and deleting files; external user files are inaccessible; host network services are accessible only in host network mode. Host-configured runtimes are read-only. Host-authorized persistent caches are writable and shared across calls and process sessions. Named Unix sockets and io_uring are unavailable. stdin is EOF; all descendants are cleaned up after execution. The server tool timeout applies, with a maximum of 5 minutes. Returns complete stdout, stderr and exit_code; exit_code is -1 when no command ran. Ordinary nonzero exits are results, not tool errors. Parameter, sandbox startup, timeout and cancellation errors set isError and error_kind while retaining captured output. Output is returned in full without a capture or response size limit. Allowed entrypoints for this server: ` + strings.Join(commands, ", ") + ". Network mode: " + network + ". Authorized host environment names: " + strings.Join(config.ExecEnv, ", "),
+ No cwd, environment, runtime mount, or stdin overrides are accepted. Commands and their children can read and write the whole workspace, including .git and deleting files; external user files are inaccessible; host network services are accessible only in host network mode. Host-configured runtimes are read-only. Host-authorized persistent caches are writable and shared across calls and process sessions. Named Unix sockets are blocked except for the macOS system DNS resolver in host mode. io_uring is unavailable. stdin is EOF; all descendants are cleaned up after execution. The server tool timeout applies, with a maximum of 5 minutes. Returns complete stdout, stderr and exit_code; exit_code is -1 when no command ran. Ordinary nonzero exits are results, not tool errors. Parameter, sandbox startup, timeout, cancellation and cleanup errors set isError and error_kind while retaining captured output. A cleanup error preserves the known command exit code. Output is returned in full without a capture or response size limit. Allowed entrypoints for this server: ` + strings.Join(commands, ", ") + ". Network mode: " + network + ". Authorized host environment names: " + strings.Join(config.ExecEnv, ", "),
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, args execToolArgs) (*sdk.CallToolResult, execToolResult, error) {
 		toolCtx, cancel := context.WithTimeout(ctx, config.Timeout)
 		defer cancel()
 		before := searchSnapshot(toolCtx, workspace, ".", true, true, false)
 		result := CommandResult{ExitCode: -1}
-		err := startupErr
-		if err == nil {
-			result, err = executor.Execute(toolCtx, workspace, args.Command, args.Args)
+		var err error
+		switch {
+		// Entrypoint validation depends only on the requested name and allowlist.
+		case !validExecCommandName(args.Command) || !slices.Contains(commands, args.Command):
+			err = fmt.Errorf("%w: unapproved command %q", ErrCommandParameter, args.Command)
+		case startupErr != nil:
+			err = startupErr
+		default:
+			result, err = execute(toolCtx, workspace, args.Command, args.Args)
 		}
 		purpose := CommandPurpose(args.Command, args.Args)
 		out := execToolResult{
@@ -87,6 +104,9 @@ Entrypoint approval does not guarantee that a command, runtime, or dependency is
 			switch {
 			case errors.Is(err, ErrCommandParameter):
 				out.ErrorKind, out.ExitCode = "parameter", -1
+			case errors.Is(err, ErrCommandCleanup):
+				// The command ran, so keep its captured output and any known exit code.
+				out.ErrorKind = "cleanup"
 			case errors.Is(err, context.DeadlineExceeded):
 				out.ErrorKind = "timeout"
 			case errors.Is(err, context.Canceled):
@@ -101,7 +121,6 @@ Entrypoint approval does not guarantee that a command, runtime, or dependency is
 		out.Evidence = &CommandEvidence{Purpose: purpose, WorkspaceVersion: version, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(raw))}
 		return execToolResponse(out)
 	})
-	return cleanup
 }
 
 func execToolResponse(result execToolResult) (*sdk.CallToolResult, execToolResult, error) {

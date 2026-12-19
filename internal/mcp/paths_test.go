@@ -7,7 +7,11 @@ import (
 )
 
 func TestSharedPathResolverEnforcesToolLinkPolicies(t *testing.T) {
-	workspace, outside := t.TempDir(), t.TempDir()
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
 	writeFixture(t, workspace, "dir/file.txt", "inside\n")
 	writeFixture(t, outside, "file.txt", "outside\n")
 	for name, target := range map[string]string{

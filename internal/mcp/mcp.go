@@ -38,7 +38,7 @@ type Config struct {
 	RuntimeDirs []string
 	// DiscoverHostCommands opts into initialization-time discovery from host PATH.
 	DiscoverHostCommands bool
-	// ExecCommands adds entrypoints to the built-in whitelist.
+	// ExecCommands when nonempty replaces the built-in whitelist.
 	ExecCommands []string
 }
 

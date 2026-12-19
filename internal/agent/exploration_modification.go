@@ -128,7 +128,7 @@ func (e *explorationState) confirmModification(before, after map[string]targetSn
 		}
 	}
 	if e.ModificationConfirmed {
-		e.TaskType = "modification"
+		e.TaskType = state.TaskModification
 		e.Phase = phaseExploring
 		e.ModificationLeft = 0
 	}

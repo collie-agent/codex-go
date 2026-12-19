@@ -7,7 +7,7 @@ import (
 	"os/exec"
 )
 
-// The executor rejects non-Linux hosts before starting any process.
+// Process sessions are available only on Linux.
 func configureSessionStop(cmd *exec.Cmd, status *os.File) func() error {
 	return func() error { return nil }
 }

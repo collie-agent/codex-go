@@ -107,7 +107,7 @@ ReAct 通过 MCP stdio 连接独立工具进程，从服务获取工具定义，
 
 内置 `read_file`、`list_dir`、`glob`、`grep`、`apply_patch` 和 `exec`，分别负责读取、浏览、匹配、搜索、补丁修改及命令执行。另有技能加载工具 `load_skill`，以及由执行流程开放的完成标准和模式切换控制工具。启动时扫描 `~/.agents/skills` 的技能名称与描述，正文按需加载到工具历史中。文件工具的路径边界与命令沙箱分别实施。
 
-需要启动服务、根据日志和接口响应逐步验证时，使用 `exec_start`、`exec_poll` 和 `exec_stop` 管理进程会话；验证命令继续通过 `exec` 执行。须在 `allow_tools` 中显式启用这些工具。进程会话随所属 ReAct 执行结束清理，完整配置和调用示例见 [服务启动与逐步验证](docs/exec-sessions.md)。
+在 Linux 上需要启动服务、根据日志和接口响应逐步验证时，使用 `exec_start`、`exec_poll` 和 `exec_stop` 管理进程会话；验证命令继续通过 `exec` 执行。须在 `allow_tools` 中显式启用这些工具。进程会话随所属 ReAct 执行结束清理，完整配置和调用示例见 [服务启动与逐步验证](docs/exec-sessions.md)。
 
 实现入口：[`internal/agent/base_react.go`](internal/agent/base_react.go)、[`tool_validation.go`](internal/agent/tool_validation.go)、[`skills.go`](internal/agent/skills.go)、[`internal/mcp/`](internal/mcp/)。
 
@@ -122,6 +122,18 @@ ReAct 通过 MCP stdio 连接独立工具进程，从服务获取工具定义，
 ### Execution Environment / Sandbox（执行环境）
 
 文件工具以 Workspace 为路径边界，校验相对路径和符号链接，拒绝越界访问。`exec` 在 Linux 上使用 bwrap 与 seccomp 隔离整个命令进程树：工作目录可读写，必要运行时目录只读挂载，临时目录独立，默认禁网，不继承宿主 HOME 或凭据环境。入口命令受白名单约束，允许的构建工具仍可启动项目脚本及子进程。
+
+#### macOS 同步执行
+
+在 macOS 26.6.2（25G83）arm64 上通过验收。同步 `exec` 自动使用系统 `/usr/bin/sandbox-exec`，需要 Command Line Tools 自带的 Python 3。每次启动时都会验证进程组隔离。缺少依赖或隔离失败会返回 `sandbox_startup`，文件工具仍可用。系统已弃用 `sandbox-exec`，升级系统后建议重新运行[生命周期验收](.scratch/mcp-file-tools/issues/11-verify-macos-process-tree-cleanup.md)。
+
+- 每次执行使用独立的 HOME 和临时目录。Workspace 可读写，运行时目录只读。默认禁止网络和命名 Unix socket 连接。支持 `--exec-env`、`--exec-command` 和 `--runtime-dir`。显式命令列表替换默认列表。
+- 自动只读授权有效的 GOROOT。Go 代理固定为 `off`。需要复用已下载的依赖时，先在宿主执行 `go mod download`，再使用 `codex-mcp --workspace "$PWD" --runtime-dir "$(go env GOMODCACHE)"`。只有明确授权该缓存目录时，执行器才将 GOMODCACHE 指向宿主缓存。
+- 在 YAML 顶层设置 `exec_network: host` 或使用 `--exec-network host`，可让同步命令及其子进程连接宿主网络并监听端口。授权范围包括外部网络和本机服务，例如 `127.0.0.1:3307`。仅允许访问系统 DNS 解析器的 Unix socket，其他命名 Unix socket 仍受限。省略该设置或使用 `none` 时禁网。
+- 暂不支持宿主命令自动发现、可写持久缓存、在线 Go 代理和进程会话。启用上述宿主策略会导致同步执行在启动前报错。
+- 沙箱禁止 `setsid`、`setpgid` 和 `posix_spawn`。依赖这些操作的工具可能无法运行。命令因信号退出时返回 128 加信号编号。无法确认进程组清理完成时返回 `cleanup`，保留输出和已知退出码。详见 [ADR-0009](docs/adr/0009-macos-command-sandbox-contract.md)。
+
+#### Linux 执行策略
 
 默认只读挂载宿主程序的 GOROOT（目录及 bin/go 存在时），支持直接执行 Go 命令；不会从宿主 PATH 搜索 Go。其他外部工具链可在启动时通过 `--runtime-dir` 或 YAML 顶层 `runtime_dirs` 显式授权，例如 `--runtime-dir /home/user/go`。该目录只读挂载，目录本身及其 `bin` 子目录会加入受控 PATH；Go 需要授权完整的 GOROOT，而不只是 `bin`。修改配置或程序后需重启提供工具的进程。
 
@@ -227,7 +239,7 @@ seccomp 进一步限制命名 Unix socket、io_uring 和非本机 ABI；隔离�
 - 文件工具依赖 `find`、`sed` 和 ripgrep（`rg`）；独立 MCP 服务启动时会检查这三个命令。
 - Agent 运行需要已迁移的 MySQL 数据库或 SQLite 文件，配置见[运行数据库](#运行数据库)；纯 MCP 服务不需要数据库。
 - 可访问的 OpenAI Responses API 或兼容接口，以及支持所选输出格式和函数工具调用的模型。
-- 使用 `exec` 时还需要 Linux、bwrap 和可用的 seccomp 隔离能力。
+- Linux 上的 `exec` 需要 bwrap 和 seccomp。macOS 同步执行需要系统 sandbox-exec 和 Command Line Tools。
 
 ### 构建并运行 codex-cli
 
@@ -322,7 +334,7 @@ flowchart TD
     REACT --> CHECK["工具权限与参数校验"]
     CHECK --> MCP["codex-mcp 独立进程 / MCP stdio"]
     MCP --> FILE["文件工具 / 路径边界校验"]
-    MCP --> EXEC["exec / bwrap 与 seccomp 隔离"]
+    MCP --> EXEC["exec / 平台命令沙箱"]
     FILE --> WS["Workspace 工作目录"]
     EXEC --> WS
     REACT -. "exec 结果（observe: true）" .-> OBS["Observer 异步观察器"]
@@ -394,7 +406,7 @@ flowchart TD
 
 - **模型配置**：接入 Responses API 及兼容接口，支持代理独立配置、流式输出、JSON 与 Line Protocol 输出格式。
 - **文件操作**：读取文件、浏览目录、匹配路径、搜索内容和应用补丁。
-- **命令沙箱**：在 Linux 沙箱中执行命令，限制工作目录访问、网络、运行时间和输出量。
+- **命令沙箱**：在 Linux 和 macOS 上隔离同步命令，限制文件访问、网络和运行时间。
 - **技能加载**：发现本地技能，按需加载正文，复用知识和工作流程。
 - **工具权限**：按代理配置工具允许列表，并在执行前校验权限和参数。
 

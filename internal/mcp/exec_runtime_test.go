@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,7 +24,8 @@ func TestCommandExecutorDoesNotRequireHostHome(t *testing.T) {
 				t.Fatalf("executor depends on host HOME: %v", err)
 			}
 			result, err := executor.Execute(context.Background(), t.TempDir(), "python3", []string{"-c", `import os,pathlib
-assert os.environ['HOME'] == '/run/home'
+if os.uname().sysname=='Darwin': assert os.environ['HOME'].endswith('/home')
+else: assert os.environ['HOME'] == '/run/home'
 assert pathlib.Path(os.environ['HOME']).is_dir()
 print('isolated-home')`})
 			if err != nil || result.ExitCode != 0 || result.Stdout != "isolated-home\n" {
@@ -34,6 +36,9 @@ print('isolated-home')`})
 }
 
 func TestCommandExecutorBlocksMountedHostSockets(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Linux seccomp socket types; Darwin tests local connections in TestMacExecNetwork")
+	}
 	runtimeDir := t.TempDir()
 	executor, err := mcp.NewCommandExecutor(runtimeDir)
 	if err != nil {
@@ -155,6 +160,9 @@ func TestCommandExecutorCanonicalizesRelativeRuntimeDirectory(t *testing.T) {
 }
 
 func TestCommandExecutorRunsConfiguredNodeTool(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Linux npm fixture assumes system Node dependencies and unrestricted child spawning")
+	}
 	npm, err := exec.LookPath("npm")
 	if err != nil {
 		t.Skip("npm is not installed")
@@ -306,7 +314,11 @@ func TestCommandExecutorUsesHostModuleCacheOffline(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "go.mod"), []byte("module example.com/app\n\ngo 1.20\n\nrequire example.com/dependency v1.0.0\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	executor, err := mcp.NewCommandExecutor()
+	var grants []string
+	if runtime.GOOS == "darwin" {
+		grants = []string{cache}
+	}
+	executor, err := mcp.NewCommandExecutor(grants...)
 	if err != nil {
 		t.Fatal(err)
 	}

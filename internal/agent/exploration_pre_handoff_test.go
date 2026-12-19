@@ -8,6 +8,7 @@ import (
 
 	"github.com/collie-agent/codex-go/internal/config"
 	state "github.com/collie-agent/codex-go/internal/context"
+	"github.com/collie-agent/codex-go/internal/testutil"
 )
 
 func TestReactPreHandoffModificationCanVerifyAndCompleteAtThreshold(t *testing.T) {
@@ -70,7 +71,7 @@ func TestReactResumeRetainsPreHandoffCommandEvidence(t *testing.T) {
 	policy := config.DefaultExplorationBudget()
 	policy.InitialTurns = 1
 	durable, err := runCommandExploration(t, workspace, [][]any{
-		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": []string{"-i", "s/package old/package main/", "main.go"}}),
+		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": testutil.SedInPlace("s/package old/package main/", "main.go")}),
 		modificationTool("inspect", "read_file", map[string]string{"path": "main.go"}),
 		modificationTool("verify", "exec", map[string]any{"command": "go", "args": []string{"test", "main.go"}}),
 		{observationMessage(`{"status":"completed","answer":"verified"}`)},

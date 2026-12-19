@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -370,6 +371,9 @@ func TestReactExecSummaryPreservesShortOutputAndTimeoutMetadata(t *testing.T) {
 			toolCfg := filemcp.Config{Workspace: t.TempDir()}
 			if tc.timeout {
 				toolCfg.Timeout = 300 * time.Millisecond
+				if runtime.GOOS == "darwin" {
+					toolCfg.Timeout = 2 * time.Second
+				}
 			}
 			process, err := NewReactProcess[ReactResult](t.Context(), toolCfg)
 			if err != nil {

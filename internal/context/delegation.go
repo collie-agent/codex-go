@@ -7,15 +7,30 @@ const (
 	FailedReactStatus    ReactStatus = "failed"
 )
 
+type ExplorationTaskType string
+
+const (
+	TaskAnalysis     ExplorationTaskType = "analysis"
+	TaskModification ExplorationTaskType = "modification"
+)
+
+type ExplorationChoice string
+
+const (
+	ChoiceImplement ExplorationChoice = "implement"
+	ChoiceExtend    ExplorationChoice = "extend"
+	ChoiceUnable    ExplorationChoice = "unable"
+)
+
 // ExplorationDecision 是独立阶段协议，不使用 completed 表示阶段切换。
 type ExplorationDecision struct {
-	TaskType      string   `json:"task_type" lineprotocol:"TASK_TYPE"`
-	Basis         string   `json:"basis" lineprotocol:"BASIS"`
-	Choice        string   `json:"choice" lineprotocol:"CHOICE"`
-	TargetFiles   []string `json:"target_files,omitempty" lineprotocol:"TARGET_FILES"`
-	Target        string   `json:"target" lineprotocol:"TARGET"`
-	Evidence      string   `json:"evidence" lineprotocol:"EVIDENCE"`
-	NextOperation string   `json:"next_operation" lineprotocol:"NEXT_OPERATION"`
+	TaskType      ExplorationTaskType `json:"task_type" lineprotocol:"TASK_TYPE"`
+	Basis         string              `json:"basis" lineprotocol:"BASIS"`
+	Choice        ExplorationChoice   `json:"choice" lineprotocol:"CHOICE"`
+	TargetFiles   []string            `json:"target_files,omitempty" lineprotocol:"TARGET_FILES"`
+	Target        string              `json:"target" lineprotocol:"TARGET"`
+	Evidence      string              `json:"evidence" lineprotocol:"EVIDENCE"`
+	NextOperation string              `json:"next_operation" lineprotocol:"NEXT_OPERATION"`
 	// NextOperationType 声明 implement 的首个操作用途，旧决策可省略。
 	NextOperationType string `json:"next_operation_type,omitempty" lineprotocol:"NEXT_OPERATION_TYPE"`
 	// SkipNextOperation 为 1 时表示无需执行下一步操作，避免使用字符串匹配检测否定语义。
@@ -30,7 +45,7 @@ type ExplorationDecision struct {
 }
 
 type ReactResult struct {
-	Exploration *ExplorationDecision `json:"exploration,omitempty" lineprotocol:"EXPLORATION"`
+	Exploration *ExplorationDecision `json:"exploration,omitempty" lineprotocol:"EXPLORATION" jsonschema:"仅在独立分类或阶段决策时填写对象，正常回答时填 null。"`
 	Status      ReactStatus          `json:"status" lineprotocol:"STATUS"`
 	Answer      string               `json:"answer" lineprotocol:"ANSWER"`
 	// 计划步骤完成时必填；普通 ReAct 模式使用空列表。

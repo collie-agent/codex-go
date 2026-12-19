@@ -26,7 +26,7 @@ func (e *explorationState) awaitingTargetChange() bool {
 
 func (e *explorationState) required() bool {
 	windowOpen := e.Phase == phaseImplement && e.ModificationLeft > 0
-	return e.Pending || (e.TaskType != "analysis" && e.Used >= e.allowance() && !windowOpen)
+	return e.Pending || (e.TaskType != state.TaskAnalysis && e.Used >= e.allowance() && !windowOpen)
 }
 
 func (e *explorationState) stopReason() string {
@@ -49,7 +49,7 @@ func (e *explorationState) stopReason() string {
 
 // 模型请求前预扣，使用最后一轮探索额度的响应仍可正常执行。
 func (e *explorationState) reserveExplorationTurn() bool {
-	if e.Phase == phaseImplement || e.TaskType == "analysis" || e.required() {
+	if e.Phase == phaseImplement || e.TaskType == state.TaskAnalysis || e.required() {
 		return false
 	}
 	e.Used++
@@ -132,7 +132,7 @@ func (e *explorationState) applyDecision(d *state.ExplorationDecision, hasTools,
 		reason, err = candidate.decide(d, remaining, workspace)
 	}
 	if err == nil {
-		if !hasTools && d != nil && d.Choice == "implement" && e.ModificationConfirmed {
+		if !hasTools && d != nil && d.Choice == state.ChoiceImplement && e.ModificationConfirmed {
 			// 保留已有变更证据及验证结果，待实际写入时才开启新的修改窗口。
 			e.VerifiedFollowup = candidate.Handoff
 			e.Pending = false
@@ -141,7 +141,7 @@ func (e *explorationState) applyDecision(d *state.ExplorationDecision, hasTools,
 			return explorationDecisionOutcome{}
 		}
 		candidate.Pending = false
-		if d != nil && d.Choice == "implement" {
+		if d != nil && d.Choice == state.ChoiceImplement {
 			candidate.Rejection = ""
 			candidate.ExtensionScopeRejections = 0
 		}
@@ -170,15 +170,15 @@ func (e *explorationState) decide(d *state.ExplorationDecision, remaining int, w
 		return true
 	}
 	switch d.TaskType {
-	case "analysis":
+	case state.TaskAnalysis:
 		if !nonempty(d.Basis) {
 			return "", fmt.Errorf("analysis requires basis")
 		}
 		// 一旦确认修改目标，不允许仅重命名任务类型；无须改动必须交付证据。
-		if e.TaskType == "modification" && !nonempty(d.Evidence) {
+		if e.TaskType == state.TaskModification && !nonempty(d.Evidence) {
 			return "", fmt.Errorf("modification goal requires concrete no-change evidence")
 		}
-	case "modification":
+	case state.TaskModification:
 		if !nonempty(d.Basis) {
 			return "", fmt.Errorf("modification classification requires basis")
 		}
@@ -193,13 +193,13 @@ func (e *explorationState) decide(d *state.ExplorationDecision, remaining int, w
 		e.TaskType = d.TaskType
 	}
 	if d.Choice == "" {
-		if e.TaskType != "analysis" && e.Used >= e.allowance() {
+		if e.TaskType != state.TaskAnalysis && e.Used >= e.allowance() {
 			return "", fmt.Errorf("phase choice required")
 		}
 		return "", nil
 	}
 	switch d.Choice {
-	case "implement":
+	case state.ChoiceImplement:
 		// 旧协议可以省略类型。实际工具批次仍按运行时识别的用途审批。
 		switch d.NextOperationType {
 		case "", "modification":
@@ -221,9 +221,9 @@ func (e *explorationState) decide(d *state.ExplorationDecision, remaining int, w
 			return "", err
 		}
 		// 实施承诺确认了修改目标，不能继续享有分析任务的探索豁免。
-		e.TaskType = "modification"
+		e.TaskType = state.TaskModification
 		return "", nil
-	case "extend":
+	case state.ChoiceExtend:
 		if !nonempty(d.Gap, d.BlockingReason, d.Investigation, d.ExitCondition) {
 			return "", fmt.Errorf("extend requires gap, blocking_reason, investigation, exit_condition")
 		}
@@ -247,7 +247,7 @@ func (e *explorationState) decide(d *state.ExplorationDecision, remaining int, w
 			e.Phase = phaseExploring
 		}
 		return "", nil
-	case "unable":
+	case state.ChoiceUnable:
 		if !nonempty(d.Reason, d.ExecutionState) {
 			return "", fmt.Errorf("unable requires reason and execution_state")
 		}

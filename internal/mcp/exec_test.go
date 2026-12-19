@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,9 @@ p=pathlib.Path('example.txt'); p.write_text('workspace data'); print(p.read_text
 }
 
 func TestCommandExecutorSharesHostTmpReadWrite(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS isolates temporary directories")
+	}
 	executor, err := mcp.NewCommandExecutor()
 	if err != nil {
 		t.Fatal(err)
@@ -177,14 +181,15 @@ func TestCommandExecutorIsolatesHostResources(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://host.invalid")
 	t.Setenv("PATH", workspace)
 	script := `import os,pathlib,socket,sys
-assert pathlib.Path.cwd() == pathlib.Path(sys.argv[1])
+assert pathlib.Path.cwd() == pathlib.Path(sys.argv[1]).resolve()
 for p in [sys.argv[2], 'outside']:
  try: pathlib.Path(p).read_text()
  except (FileNotFoundError, PermissionError): pass
  else: raise AssertionError('host secret visible')
 for key in ['SANDBOX_SECRET', 'SSH_AUTH_SOCK', 'HTTPS_PROXY']:
  assert key not in os.environ, key
-assert os.environ['PATH'].split(':')[:3] == ['/usr/local/bin', '/usr/bin', '/bin']
+first='/Library/Developer/CommandLineTools/usr/bin' if sys.platform=='darwin' else '/usr/local/bin'
+assert os.environ['PATH'].split(':')[:3] == [first, '/usr/bin', '/bin']
 assert sys.argv[1] not in os.environ['PATH'].split(':')
 assert pathlib.Path(os.environ['HOME']).is_dir()
 assert not list(pathlib.Path(os.environ['HOME']).iterdir())
@@ -234,7 +239,11 @@ func TestCommandExecutorCancellationCleansProcessTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	timeout := 200 * time.Millisecond
+	if runtime.GOOS == "darwin" {
+		timeout = time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	result, err := executor.Execute(ctx, workspace, "python3", []string{"-u", "-c", `import os,time,pathlib
 print('started')
@@ -299,7 +308,7 @@ func TestCommandExecutorNormalizesWorkspaceSymlinks(t *testing.T) {
 	if err := os.Symlink(workspace, link); err != nil {
 		t.Fatal(err)
 	}
-	result, err := executor.Execute(context.Background(), link, "python3", []string{"-c", `import pathlib,sys; assert str(pathlib.Path.cwd()) == sys.argv[1]`, workspace})
+	result, err := executor.Execute(context.Background(), link, "python3", []string{"-c", `import pathlib,sys; assert pathlib.Path.cwd() == pathlib.Path(sys.argv[1]).resolve()`, workspace})
 	if err != nil || result.ExitCode != 0 {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}

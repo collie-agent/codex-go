@@ -2,20 +2,24 @@ package mcp
 
 import (
 	"fmt"
-	hostconfig "github.com/collie-agent/codex-go/internal/config"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	hostconfig "github.com/collie-agent/codex-go/internal/config"
 )
 
 var defaultExecCommands = []string{"cargo", "find", "git", "go", "grep", "npm", "poetry", "python", "python3", "rg", "rustc", "sed", "ts-node", "tsx"}
 
-// execCommands keeps built-in entrypoints available; configuration only adds commands.
-func execCommands(extra []string) []string {
-	commands := make([]string, 0, len(defaultExecCommands)+len(extra))
+// Explicit host policy replaces the defaults for both sync and session tools.
+func execCommands(configured []string) []string {
+	if len(configured) == 0 {
+		configured = defaultExecCommands
+	}
+	commands := make([]string, 0, len(configured))
 	seen := make(map[string]bool)
-	for _, name := range append(append([]string(nil), defaultExecCommands...), extra...) {
+	for _, name := range configured {
 		if !seen[name] {
 			commands = append(commands, name)
 			seen[name] = true
@@ -36,13 +40,17 @@ func (e *CommandExecutor) commandAllowed(name string) bool {
 	return false
 }
 
+func validExecCommandName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\ \t\r\n")
+}
+
 // NewCommandExecutorWithConfig snapshots host discovery before any tool call.
 // Discovery grants read access to runtime directories, never host HOME wholesale.
 func NewCommandExecutorWithConfig(config Config) (*CommandExecutor, error) {
 	if err := hostconfig.ValidateExecPolicy(config.ExecNetwork, config.ExecEnv); err != nil {
 		return nil, err
 	}
-	e, err := NewCommandExecutor(config.RuntimeDirs...)
+	e, err := newPlatformExecutor(config)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +65,7 @@ func NewCommandExecutorWithConfig(config Config) (*CommandExecutor, error) {
 	commands := execCommands(config.ExecCommands)
 	e.allowed = make(map[string]bool)
 	for _, name := range commands {
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\\ \t\r\n") {
+		if !validExecCommandName(name) {
 			return nil, fmt.Errorf("invalid exec whitelist entry %q", name)
 		}
 		e.allowed[name] = true

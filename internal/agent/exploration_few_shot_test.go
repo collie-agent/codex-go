@@ -57,7 +57,7 @@ func TestExplorationFewShotProtocols(t *testing.T) {
 						t.Fatalf("example %d is not an independent phase decision: %+v", i+1, result)
 					}
 					decision := result.Exploration
-					if decision.Choice != []string{"implement", "extend", "unable", ""}[i] || decision.Basis == "" {
+					if decision.Choice != []state.ExplorationChoice{"implement", "extend", "unable", ""}[i] || decision.Basis == "" {
 						t.Fatalf("example %d: unexpected decision %+v", i+1, decision)
 					}
 					if i == 0 && (decision.NextOperationType != "modification" || len(decision.TargetFiles) != 2 || decision.TargetFiles[0] != "internal/parser/parser.go" || decision.TargetFiles[1] != "internal/parser/parser_test.go") {

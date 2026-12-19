@@ -9,12 +9,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/collie-agent/codex-go/internal/config"
 	state "github.com/collie-agent/codex-go/internal/context"
 	filemcp "github.com/collie-agent/codex-go/internal/mcp"
+	"github.com/collie-agent/codex-go/internal/testutil"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -69,7 +71,7 @@ func TestReactCommandModificationAndVerificationComplete(t *testing.T) {
 	}
 	durable, err := runCommandExploration(t, workspace, [][]any{
 		modificationHandoff(),
-		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": []string{"-i", "s/package old/package main/", "main.go"}}),
+		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": testutil.SedInPlace("s/package old/package main/", "main.go")}),
 		modificationTool("test", "exec", map[string]any{"command": "go", "args": []string{"test", "main.go"}}),
 		{observationMessage(`{"status":"completed","answer":"changed and tested"}`)},
 	})
@@ -101,8 +103,8 @@ func TestReactCommandInvestigationInWindowConsumesExploration(t *testing.T) {
 	}
 	durable, err := runCommandExploration(t, workspace, [][]any{
 		modificationHandoff(),
-		modificationTool("search", "exec", map[string]any{"command": "rg", "args": []string{"old", "main.go"}}),
-		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": []string{"-i", "s/old/new/", "main.go"}}),
+		modificationTool("search", "exec", map[string]any{"command": "grep", "args": []string{"old", "main.go"}}),
+		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": testutil.SedInPlace("s/old/new/", "main.go")}),
 		{observationMessage(`{"status":"completed","answer":"fixed"}`)},
 	})
 	if err != nil {
@@ -122,7 +124,7 @@ func TestReactMixedCommandBatchChargesOneInvestigation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("package main\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	batch := append(modificationTool("test", "exec", map[string]any{"command": "go", "args": []string{"test", "main.go"}}), modificationTool("search", "exec", map[string]any{"command": "rg", "args": []string{"package", "main.go"}})...)
+	batch := append(modificationTool("test", "exec", map[string]any{"command": "go", "args": []string{"test", "main.go"}}), modificationTool("search", "exec", map[string]any{"command": "grep", "args": []string{"package", "main.go"}})...)
 	durable, err := runCommandExploration(t, workspace, [][]any{batch, {observationMessage(`{"status":"completed","answer":"inspected"}`)}})
 	if err != nil {
 		t.Fatal(err)
@@ -175,7 +177,7 @@ func TestReactTestGeneratedTargetCannotConfirmImplementation(t *testing.T) {
 		args    []string
 	}{
 		{"readonly", "rg", []string{"package", "main.go"}},
-		{"noop-modification", "sed", []string{"-i", "s/package/package/", "main.go"}},
+		{"noop-modification", "sed", testutil.SedInPlace("s/package/package/", "main.go")},
 	} {
 		t.Run(companion.name, func(t *testing.T) {
 			workspace := t.TempDir()
@@ -253,7 +255,7 @@ func TestReactExhaustedExplorationCanModifyTestAndComplete(t *testing.T) {
 		modificationTool("read", "read_file", map[string]any{"path": "main.go"}),
 		modificationHandoff(),
 		modificationTool("recall", "read_tool_result", map[string]any{"call_id": "read", "offset": 0, "limit": 100}),
-		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": []string{"-i", "s/package old/package main/", "main.go"}}),
+		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": testutil.SedInPlace("s/package old/package main/", "main.go")}),
 		modificationTool("test", "exec", map[string]any{"command": "go", "args": []string{"test", "main.go"}}),
 		{observationMessage(`{"status":"completed","answer":"changed and verified"}`)},
 	}, policy)
@@ -313,6 +315,9 @@ func TestReactStoredInvestigationOutputDoesNotBecomeFreeVerification(t *testing.
 }
 
 func TestReactSessionWaitRetainsVerifiedCommandPurpose(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS does not offer process sessions")
+	}
 	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("package main\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -448,7 +453,7 @@ func TestReactTargetDiffVerifiesConfirmedModification(t *testing.T) {
 	}
 	durable, err := runCommandExploration(t, workspace, [][]any{
 		modificationHandoff(),
-		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": []string{"-i", "s/old/new/", "main.go"}}),
+		modificationTool("edit", "exec", map[string]any{"command": "sed", "args": testutil.SedInPlace("s/old/new/", "main.go")}),
 		modificationTool("verify", "exec", map[string]any{"command": "git", "args": []string{"diff", "--", "main.go"}}),
 		{observationMessage(`{"status":"completed","answer":"verified diff"}`)},
 	})
@@ -465,6 +470,9 @@ func TestReactTargetDiffVerifiesConfirmedModification(t *testing.T) {
 }
 
 func TestReactProcessCommandModificationUsesStartBaseline(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS does not offer process sessions")
+	}
 	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("old\n"), 0600); err != nil {
 		t.Fatal(err)

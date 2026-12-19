@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -60,20 +61,24 @@ sys.exit(23)`})
 func TestExecuteTimeoutReturnsOutputAndPreventsLaterWorkspaceWrite(t *testing.T) {
 	executor := newLifecycleExecutor(t)
 	workspace := t.TempDir()
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	timeout := 150 * time.Millisecond
+	if runtime.GOOS == "darwin" {
+		timeout = time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	result, err := executor.Execute(ctx, workspace, "python3", []string{"-u", "-c", `import os,pathlib,time
 print('before-timeout')
 if os.fork()==0:
- time.sleep(300/1000)
+ time.sleep(1.2 if os.uname().sysname=="Darwin" else .3)
  pathlib.Path('late').write_text('must not survive')
  os._exit(0)
 time.sleep(20)`})
 	if !errors.Is(err, context.DeadlineExceeded) || result.Stdout != "before-timeout\n" {
 		t.Fatalf("unexpected timeout result: result=%+v err=%v", result, err)
 	}
-	result, err = executor.Execute(context.Background(), workspace, "python3", []string{"-c", `import pathlib,time
-time.sleep(.6)
+	result, err = executor.Execute(context.Background(), workspace, "python3", []string{"-c", `import pathlib,time,sys
+time.sleep(1.3 if sys.platform=="darwin" else .6)
 assert not pathlib.Path('late').exists(), 'timed out process survived'`})
 	if err != nil || result.ExitCode != 0 {
 		t.Fatalf("timed out process survived: result=%+v err=%v", result, err)

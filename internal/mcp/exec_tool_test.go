@@ -3,9 +3,11 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,11 @@ func execToolSession(t *testing.T, config Config) *sdk.ClientSession {
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanup)
+	return connectExecTestServer(t, server)
+}
+
+func connectExecTestServer(t *testing.T, server *sdk.Server) *sdk.ClientSession {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ct, st := sdk.NewInMemoryTransports()
@@ -117,11 +124,17 @@ func TestExecToolStartupFailureLeavesFileToolsAvailable(t *testing.T) {
 	writeFixture(t, workspace, "file", "data")
 	// Invalid host runtime configuration must not prevent tool discovery or
 	// ordinary file operations, but exec must never fall back to host execution.
-	session := execToolSession(t, Config{Workspace: workspace, RuntimeDirs: []string{filepath.Join(t.TempDir(), "missing")}})
+	session := execToolSession(t, Config{Workspace: workspace, ExecCommands: []string{"python3"}, RuntimeDirs: []string{filepath.Join(t.TempDir(), "missing")}})
 	result := fileToolCall(t, session, "exec", map[string]any{"command": "python3", "args": []string{"-c", "print('must not run')"}})
 	out := decodeExecResult(t, result)
 	if !result.IsError || out.ErrorKind != "sandbox_startup" || out.ExitCode != -1 || out.Stdout != "" || out.Error == "" {
 		t.Fatalf("unexpected startup failure: %+v", out)
+	}
+	for _, command := range []string{"git", "/usr/bin/git"} {
+		rejected := fileToolCall(t, session, "exec", map[string]any{"command": command})
+		if out := decodeExecResult(t, rejected); !rejected.IsError || out.ErrorKind != "parameter" || out.ExitCode != -1 {
+			t.Fatalf("expected parameter for %q even when startup fails: %+v", command, out)
+		}
 	}
 	if result := fileToolCall(t, session, "read_file", map[string]any{"path": "file"}); result.IsError {
 		t.Fatalf("file tool unavailable: %#v", result)
@@ -129,11 +142,34 @@ func TestExecToolStartupFailureLeavesFileToolsAvailable(t *testing.T) {
 }
 
 func TestExecToolTimeoutPreservesOutput(t *testing.T) {
-	session := execToolSession(t, Config{Workspace: t.TempDir(), Timeout: 300 * time.Millisecond})
+	timeout := 300 * time.Millisecond
+	if runtime.GOOS == "darwin" {
+		// Include the macOS sandbox and launcher startup time.
+		timeout = time.Second
+	}
+	session := execToolSession(t, Config{Workspace: t.TempDir(), Timeout: timeout})
 	result := fileToolCall(t, session, "exec", map[string]any{"command": "python3", "args": []string{"-u", "-c", "print('started'); import time; time.sleep(20)"}})
 	out := decodeExecResult(t, result)
 	if !result.IsError || out.ErrorKind != "timeout" || out.Stdout != "started\n" || out.Error == "" {
 		t.Fatalf("unexpected timeout: %+v", out)
+	}
+}
+
+func TestExecToolCleanupFailurePreservesCommandResult(t *testing.T) {
+	config := Config{Workspace: t.TempDir(), Timeout: 5 * time.Second}
+	server := sdk.NewServer(&sdk.Implementation{Name: "exec-test"}, nil)
+	registerSyncExecTool(server, config.Workspace, config, func(context.Context, string, string, []string) (CommandResult, error) {
+		return CommandResult{Stdout: "started\n", Stderr: "diagnostic\n", ExitCode: 7},
+			fmt.Errorf("%w: descendant exit could not be confirmed", ErrCommandCleanup)
+	}, nil)
+	session := connectExecTestServer(t, server)
+	result := fileToolCall(t, session, "exec", map[string]any{"command": "git", "args": []string{"--version"}})
+	out := decodeExecResult(t, result)
+	if !result.IsError || out.ErrorKind != "cleanup" || out.ExitCode != 7 || out.Stdout != "started\n" || out.Stderr != "diagnostic\n" {
+		t.Fatalf("cleanup failure discarded command result: %+v isError=%v", out, result.IsError)
+	}
+	if !strings.Contains(out.Error, "descendant exit could not be confirmed") {
+		t.Fatalf("missing cleanup diagnostic: %q", out.Error)
 	}
 }
 
@@ -156,6 +192,9 @@ os.write(2, b'err')`}})
 }
 
 func TestExecToolDiscoversWhitelistedHostCommand(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS rejects automatic discovery")
+	}
 	runtimeDir := t.TempDir()
 	launcher := filepath.Join(runtimeDir, "poetry")
 	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nprintf discovered"), 0700); err != nil {

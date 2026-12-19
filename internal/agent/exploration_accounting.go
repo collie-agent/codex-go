@@ -519,7 +519,7 @@ func (e *explorationState) verificationAttempts(history []*state.ToolResult) []v
 
 // 仅拆分没有副作用的独立读取。命令、补丁和控制调用仍使用原来的整批准入。
 func (e *explorationState) partialReadRejections(params []*sdk.CallToolParams, calls map[string]string, history []*state.ToolResult, extensionBudget int) map[string]string {
-	if e.Phase != phaseImplement || e.TaskType == "analysis" || e.Used < e.allowance() {
+	if e.Phase != phaseImplement || e.TaskType == state.TaskAnalysis || e.Used < e.allowance() {
 		return nil
 	}
 	denied := make([]*sdk.CallToolParams, 0)
@@ -550,7 +550,7 @@ func (e *explorationState) finishVerifiedFollowup(completed []*state.ToolResult)
 
 // registerBatch 在工具执行前按批次用途结算探索额度。被拒批次没有执行记录可供退款。
 func (e *explorationState) registerBatch(batch int, purpose string, calls map[string]string) bool {
-	if e.Phase == phaseImplement && purpose == "investigation" && e.TaskType != "analysis" {
+	if e.Phase == phaseImplement && purpose == "investigation" && e.TaskType != state.TaskAnalysis {
 		if e.Used >= e.allowance() {
 			// 整批尚未执行，保留修改窗口供下一轮纠错。模型请求仍计入总决策预算。
 			e.Rejection = fmt.Sprintf("Operation rejected: exploration allowance exhausted; batch was not executed. modification_left=%d", e.ModificationLeft)
@@ -559,7 +559,7 @@ func (e *explorationState) registerBatch(batch int, purpose string, calls map[st
 		e.Used++
 	}
 	e.Rejection = "" // 已接受纠正操作，避免后续模型继续收到过期的拒绝及窗口余量。
-	e.Accounting = append(e.Accounting, explorationAccounting{Batch: batch, Handoff: len(e.Handoffs), Purpose: purpose, Calls: calls, Charged: purpose == "investigation" && e.TaskType != "analysis", Outcome: "pending"})
+	e.Accounting = append(e.Accounting, explorationAccounting{Batch: batch, Handoff: len(e.Handoffs), Purpose: purpose, Calls: calls, Charged: purpose == "investigation" && e.TaskType != state.TaskAnalysis, Outcome: "pending"})
 	if len(e.Accounting) > 256 {
 		e.Accounting = e.Accounting[len(e.Accounting)-256:]
 	}

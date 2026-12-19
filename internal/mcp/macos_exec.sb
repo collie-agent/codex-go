@@ -1,0 +1,16 @@
+(version 1)
+(deny default)
+(import "dyld-support.sb")
+(allow process-exec process-fork sysctl-read)
+; Keep descendants in the launcher's process group so the kernel can confirm it is empty.
+(deny syscall-unix (syscall-number SYS_setsid SYS_setpgid SYS_posix_spawn))
+(allow file-read* file-map-executable
+    (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/bin")
+    (subpath "/System/Library") (subpath "/Library/Developer/CommandLineTools")
+    (literal "/Library") (literal "/Library/Developer") (literal "/usr")
+    (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
+(allow file-read* file-write* (subpath (param "WORK")) (subpath (param "PRIVATE")))
+(allow file-write-data (literal "/dev/null"))
+
+; macOS aliases for canonical /private paths. Only the symlinks are readable.
+(allow file-read* (literal "/var") (literal "/tmp"))
